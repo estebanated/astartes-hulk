@@ -195,8 +195,12 @@ const UI = {
 
   recordClear(index, score, time, rank) {
     this.save.cleared[index] = true;
-    if (!this.save.best[index] || score > this.save.best[index].score) {
+    const cur = this.save.best[index];
+    if (!cur) {
       this.save.best[index] = { score, time, rank };
+    } else {
+      if (score > cur.score) { cur.score = score; cur.rank = rank; }
+      if (time < cur.time) cur.time = time;
     }
     if (index + 1 > this.save.unlocked) this.save.unlocked = Math.min(LEVELS.length - 1, index + 1);
     this.store();
@@ -466,7 +470,7 @@ const UI = {
 
   showLevels() {
     this.game.setState('menu');
-    if (typeof SND !== 'undefined') SND.setMusicScene('title');
+    if (typeof SND !== 'undefined') { SND.hush(false); SND.setMusicScene('title'); }
     // default the selection to the furthest deck the marine has opened
     if (!this.isUnlocked(this.selectedLevel)) this.selectedLevel = this.save.unlocked;
     let cards = '';
@@ -518,7 +522,7 @@ const UI = {
     if (typeof SND !== 'undefined') SND.setMusicScene('title');
     const L = LEVELS[index];
     const nestCount = (L.map.join('').match(/N/g) || []).length;
-    const xenoCount = (L.map.join('').match(/[gGwr c]/g) || []).length;
+    const xenoCount = (L.map.join('').match(/[gGwrcT]/g) || []).length;
     this.show({
       kicker: 'Deck ' + U.pad(index + 1, 2) + ' · ' + L.codename,
       title: L.name,
@@ -558,7 +562,7 @@ const UI = {
       actions:
         '<button class="btn" data-action="resume">Resume</button>' +
         '<button class="btn ghost" data-action="restart">Restart deck</button>' +
-        '<button class="btn ghost" data-action="quit">Abort to roster</button>',
+        '<button class="btn ghost" data-action="levels">Abort to roster</button>',
       hint: PAD.mode === 'pad'
         ? 'START or B resumes · A selects'
         : 'Press ESC to resume · R reloads · E Celeritas Reflex',

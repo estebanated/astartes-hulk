@@ -171,7 +171,7 @@ const LEVELS = [
       '#...............r................##...r..............#',
       '#..P........G....................##...........G......#',
       '#................................##..................#',
-      '#..................G....g.....M...##.................#',
+      '#..................G....g.....M..##..................#',
       '#.....g.........................................g....#',
       '#....................................................#',
       '#.......................................r............#',
@@ -280,6 +280,7 @@ const Levels = {
     const rows = def.map;
     const w = rows.reduce((m, r) => Math.max(m, r.length), 0);
     const h = rows.length;
+    const baseFloor = rows.some((r) => r.includes('~')) && !rows.some((r) => r.includes('.')) ? T_GRATE : T_FLOOR;
 
     const tiles = new Uint8Array(w * h);
     const spawns = [];
@@ -299,13 +300,13 @@ const Levels = {
         if (ch in CHAR_TILE) {
           tiles[i] = CHAR_TILE[ch];
         } else if (ch === 'P') {
-          tiles[i] = T_FLOOR;
+          tiles[i] = baseFloor;
           playerStart = { x: cx, y: cy };
         } else if (ch in CHAR_SPAWN) {
-          tiles[i] = T_FLOOR;
+          tiles[i] = baseFloor;
           spawns.push({ type: CHAR_SPAWN[ch], x: cx, y: cy });
         } else if (ch in CHAR_PICKUP) {
-          tiles[i] = T_FLOOR;
+          tiles[i] = baseFloor;
           pickups.push(new Pickup(CHAR_PICKUP[ch], cx, cy));
         } else if (ch === 'N') {
           tiles[i] = T_NEST;
@@ -320,9 +321,10 @@ const Levels = {
     for (let ty = 0; ty < h; ty++) {
       for (let tx = 0; tx < w; tx++) {
         if (tiles[ty * w + tx] !== T_DOOR) continue;
-        // Horizontal bulkhead reads better when the corridor runs vertically.
-        const nsOpen = tx > 0 && tx < w - 1 && tiles[ty * w + tx - 1] !== T_WALL && tiles[ty * w + tx + 1] !== T_WALL;
-        doors.push(new Door(tx, ty, nsOpen ? 'h' : 'v'));
+        // Horizontal bulkhead ('h') spans a vertical corridor (walls on left/right);
+        // vertical bulkhead ('v') spans a horizontal corridor (open left/right).
+        const ewOpen = tx > 0 && tx < w - 1 && tiles[ty * w + tx - 1] !== T_WALL && tiles[ty * w + tx + 1] !== T_WALL;
+        doors.push(new Door(tx, ty, ewOpen ? 'v' : 'h'));
       }
     }
 
@@ -338,7 +340,7 @@ const Levels = {
       hint: def.hint,
       par: def.par,
       breach: def.breach,
-      w, h, tiles,
+      w, h, tiles, baseFloor,
       spawns, pickups, nests, doors, vents,
       playerStart,
     };

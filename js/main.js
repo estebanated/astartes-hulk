@@ -62,6 +62,7 @@ class Game {
     this.slowUsed = 0;             // charges spent on this deck
     this.slowReadyPulse = 0;       // highlight the over-head badge when one lands
     this.slowReadyPulseMax = 2.6;
+    this._clearTimer = null;
 
     this.bindInput();
   }
@@ -75,6 +76,7 @@ class Game {
     this.level = L;
     this.levelIndex = index;
     this.w = L.w; this.h = L.h; this.tiles = L.tiles;
+    this.baseFloor = L.baseFloor || T_FLOOR;
 
     this.doors = L.doors;
     this.nests = L.nests;
@@ -143,6 +145,7 @@ class Game {
   }
 
   startLevel(index) {
+    if (this._clearTimer) { clearTimeout(this._clearTimer); this._clearTimer = null; }
     SND.unlock();
     SND.setMusicScene('deck');
     SND.startMusic();
@@ -153,13 +156,14 @@ class Game {
     if (typeof PAD !== 'undefined' && this.player) PAD.aimAngle = this.player.aim;
     this.setState('play');
     UI.hide();
-    this.toast('DECK ' + U.pad(index + 1, 2) + ' · ' + this.level.name);
-    SND.setIntensity(0.35);
-    if (this.level.breach) {
-      this.toast(this.level.objective === 'nests'
+    const deckLabel = 'DECK ' + U.pad(index + 1, 2) + ' · ' + this.level.name;
+    const objLabel = this.level.breach
+      ? (this.level.objective === 'nests'
         ? (this.level.final ? 'KILL THE HIVE TYRANT' : 'DESTROY THE SPORE CHIMNEYS')
-        : 'PURGE ALL XENOS');
-    }
+        : 'PURGE ALL XENOS')
+      : '';
+    this.toast(objLabel ? (deckLabel + ' — ' + objLabel) : deckLabel);
+    SND.setIntensity(0.35);
   }
 
   restart() {
@@ -168,6 +172,7 @@ class Game {
   }
 
   toTitle() {
+    if (this._clearTimer) { clearTimeout(this._clearTimer); this._clearTimer = null; }
     SND.chainStop();
     SND.hush(false);
     SND.setMusicScene('title');
@@ -248,7 +253,7 @@ class Game {
   setTile(tx, ty, v) {
     if (tx < 0 || ty < 0 || tx >= this.w || ty >= this.h) return;
     this.tiles[ty * this.w + tx] = v;
-    this.flowTimer = 99;                 // force a repath next frame
+    this.flowTimer = 0;                  // force a repath next frame
   }
 
   /* ---- structural damage ------------------------------------------------
@@ -313,7 +318,7 @@ class Game {
     if (tx < 0 || ty < 0 || tx >= this.w || ty >= this.h) return false;
     const t = this.tiles[ty * this.w + tx];
     if (t !== T_WALL && t !== T_WALL_D) return false;
-    if (power >= 2) { this.destroyTile(tx, ty); return true; }
+    if (power >= 2) return this.destroyTile(tx, ty);
     if (t === T_WALL_D) return false;      // already broken; stays standing
 
     this.setTile(tx, ty, T_WALL_D);
@@ -345,9 +350,12 @@ class Game {
 
   /** Melta-grade damage: the block is gone, its neighbours are cracked. */
   destroyTile(tx, ty) {
-    if (tx < 0 || ty < 0 || tx >= this.w || ty >= this.h) return;
+    if (tx <= 0 || ty <= 0 || tx >= this.w - 1 || ty >= this.h - 1) {
+      if (tx >= 0 && ty >= 0 && tx < this.w && ty < this.h) this.damageTile(tx, ty, 1);
+      return false;
+    }
     const t = this.tiles[ty * this.w + tx];
-    if (t !== T_WALL && t !== T_WALL_D) return;
+    if (t !== T_WALL && t !== T_WALL_D) return false;
 
     const px = tx * TILE + 16, py = ty * TILE + 16;
     this.setTile(tx, ty, T_RUBBLE);
@@ -368,6 +376,7 @@ class Game {
     this.light(px, py, 150, 'rgba(255,196,120,0.9)', 0.14);
     this.shake(6.5);
     SND.crumble(1);
+    return true;
   }
 
   updateRemains(dt) {
@@ -876,13 +885,18 @@ class Game {
     if (this.time <= par * 0.75) rank = 'S';
     if (this.time <= par * 0.55 && this.bestCombo >= 12) rank = 'S+';
 
-    UI.recordClear(this.levelIndex, this.score, this.time, rank);
+    const wasAllDone = LEVELS.every((l, i) => UI.save.cleared[i]);
+    UI.recordClear(this.levelIndex, total, this.time, rank);
 
     const allDone = LEVELS.every((l, i) => UI.save.cleared[i]);
+    const showVictory = allDone && (!wasAllDone || !!this.level.final);
     const next = this.levelIndex + 1 < LEVELS.length ? this.levelIndex + 1 : null;
 
-    setTimeout(() => {
-      if (allDone) UI.showVictory(this, { total, rank });
+    if (this._clearTimer) clearTimeout(this._clearTimer);
+    this._clearTimer = setTimeout(() => {
+      this._clearTimer = null;
+      if (this.state !== 'clear') return;
+      if (showVictory) UI.showVictory(this, { total, rank });
       else UI.showClear(this, { total, rank, timeBonus, next, flavour: RANKS[rank] || RANKS.C });
     }, 900);
   }
@@ -936,7 +950,7 @@ class Game {
     SND.update(dt);
 
     if (this.state === 'menu' || this.state === 'paused') {
-      this.fx.update(dt * 0.0, this);
+      this.fx.update(0, this, 0);
       return;
     }
 
@@ -1099,7 +1113,7 @@ class Game {
 
     /* ------------------------------------------------------------- fx tick */
     this.fx.targetTimeScale = this.timeTarget();
-    this.fx.update(step, this);
+    this.fx.update(step, this, dt);
   }
 
   blankInput() {
@@ -1130,10 +1144,7 @@ class Game {
       switch (a) {
         case 'pause':
           if (this.state === 'play' || this.state === 'paused') this.togglePause();
-          else if (this.state === 'menu') {
-            if (UI.secondary) UI.secondary();
-            else if (UI.primary) UI.primary();
-          }
+          else if (this.state === 'menu' && UI.secondary) UI.secondary();
           break;
         case 'mute': {
           const m = SND.toggleMute();
@@ -1230,11 +1241,11 @@ class Game {
     });
   }
 
-  setVolume(v) {
+  setVolume(v, silent) {
     this.volume = U.clamp(v, 0, 1);
     SND.setMusicVolume(this.volume * 0.65);
     SND.setSfxVolume(this.volume);
-    UI.toast('VOLUME ' + Math.round(this.volume * 100) + '%');
+    if (!silent) UI.toast('VOLUME ' + Math.round(this.volume * 100) + '%');
   }
 
   toggleFullscreen() {
@@ -1252,7 +1263,7 @@ class Game {
 
   start() {
     this.last = performance.now();
-    this.setVolume(0.85);
+    this.setVolume(0.85, true);
     const tick = (now) => {
       const dt = Math.min(0.05, Math.max(0, (now - this.last) / 1000));
       this.last = now;

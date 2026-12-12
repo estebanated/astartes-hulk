@@ -265,7 +265,8 @@ class FX {
 
   /* --------------------------------------------------------------- update */
 
-  update(dt, g) {
+  update(dt, g, realDt) {
+    const rdt = realDt === undefined ? dt : realDt;
     const parts = this.parts;
     for (let i = 0; i < parts.length; i++) {
       const p = parts[i];
@@ -324,10 +325,10 @@ class FX {
     this.shake = U.damp(this.shake, 0, 9, dt);
     this.flash = Math.max(0, this.flash - dt * 3.4);
     if (this.hitStop > 0) {
-      this.hitStop -= dt;
+      this.hitStop -= rdt;
       this.timeScale = 0.12;
     } else {
-      this.timeScale = U.damp(this.timeScale, this.targetTimeScale, 8, dt);
+      this.timeScale = U.damp(this.timeScale, this.targetTimeScale, 8, rdt);
     }
   }
 
@@ -591,6 +592,7 @@ class Renderer {
       for (let tx = 1; tx < g.w - 1; tx += 5) {
         const jt = tx + ((ty * 7) % 3);
         const jy = ty + ((tx * 5) % 2);
+        if (jt >= g.w || jy >= g.h) continue;
         const t = g.tiles[jy * g.w + jt];
         if (t !== T_FLOOR && t !== T_GRATE) continue;
         this.lamps.push({ x: jt * TILE + 16, y: jy * TILE + 16, phase: Math.random() * 10, r: 150 + Math.random() * 60 });
@@ -2606,8 +2608,8 @@ class Renderer {
     ctx.fillStyle = 'rgba(228,190,116,0.94)';
     for (let i = 0; i < C.wings.length; i++) ctx.fill(new Path2D(C.wings[i]));
     ctx.fill(new Path2D(C.skull));
-    ctx.fill(new Path2D(C.nose));
     ctx.fillStyle = 'rgba(9,11,15,0.92)';
+    ctx.fill(new Path2D(C.nose));
     for (let i = 0; i < C.sockets.length; i++) {
       const s = C.sockets[i];
       ctx.beginPath();
@@ -2974,7 +2976,7 @@ class Renderer {
       ctx.fillText('HIVE TYRANT', this.w / 2, this.h * 0.38);
       ctx.font = `bold 16px ${mono}`;
       ctx.fillStyle = 'rgba(230,210,255,0.92)';
-      ctx.fillText('THE PIT IS SEALED', this.w / 2, this.h * 0.38 + 34);
+      ctx.fillText('THE PIT IS SEALED', this.w / 2, this.h * 0.38 + 60);
       ctx.restore();
     }
 

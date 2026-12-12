@@ -874,8 +874,14 @@ class Player {
     for (let i = 0; i < g.nests.length; i++) {
       const n = g.nests[i];
       if (n.dead) continue;
-      if (U.dist(this.x, this.y, n.x, n.y) >= PLAYER.shoveRange + n.r) continue;
-      if (!Physics.los(g, this.x, this.y, n.x, n.y)) continue;
+      const d = U.dist(this.x, this.y, n.x, n.y);
+      if (d >= PLAYER.shoveRange + n.r) continue;
+      // Stop the LOS ray just outside the solid T_NEST tile, matching nestScream().
+      const nr = (n.r || 19) + 5;
+      if (d > nr) {
+        const a = Math.atan2(this.y - n.y, this.x - n.x);
+        if (!Physics.los(g, this.x, this.y, n.x + Math.cos(a) * nr, n.y + Math.sin(a) * nr)) continue;
+      }
       n.stunned = 1.6;
       any = true;
     }
@@ -913,7 +919,7 @@ class Player {
           this.mag = PLAYER.magSize;
           this.reserve = 24;
           this.setWeapon('bolter');
-          g.toast('BOLTGUN ACQUIRED  ·  RMB MELEE  ·  1/2 SWAP');
+          g.toast('BOLTGUN ACQUIRED  ·  RMB SHOVE  ·  1/2/3 SWAP');
         } else {
           this.reserve += 12;
           g.toast('+12 BOLT ROUNDS');

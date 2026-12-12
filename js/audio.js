@@ -166,7 +166,7 @@ const SND = (function () {
     comp.release.value = 0.22;
 
     master = ctx.createGain();
-    master.gain.value = 0.85;
+    master.gain.value = muted ? 0 : 0.85;
 
     master.connect(comp);
     comp.connect(ctx.destination);

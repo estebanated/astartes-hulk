@@ -338,6 +338,7 @@ U.tex.rubble = function (seed) {
   x.fillRect(0, 0, S, S);
 
   // broken plate chunks
+  const cols = ['#4a5058', '#5a5f66', '#2f343b', '#6a6a68', '#3c4148'];
   const n = 12 + ((rnd() * 8) | 0);
   for (let i = 0; i < n; i++) {
     const px = 3 + rnd() * (S - 6), py = 3 + rnd() * (S - 6);
@@ -345,7 +346,7 @@ U.tex.rubble = function (seed) {
     x.save();
     x.translate(px, py);
     x.rotate(rnd() * TAU);
-    x.fillStyle = U.pick(['#4a5058', '#5a5f66', '#2f343b', '#6a6a68', '#3c4148']);
+    x.fillStyle = cols[(rnd() * cols.length) | 0];
     x.fillRect(-w / 2, -h / 2, w, h);
     x.fillStyle = 'rgba(255,244,226,0.12)';
     x.fillRect(-w / 2, -h / 2, w, 1);

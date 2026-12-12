@@ -359,6 +359,7 @@ const PAD = {
     this.gp = gp;
 
     if (!gp) {
+      this.firstPoll = false;
       if (wasConnected && this.mode === 'pad') this.setMode('kb');
       this.prevButtons = null;
       this.layout = null;
@@ -367,7 +368,6 @@ const PAD = {
       this._axisMin = null;
       this._axisMax = null;
       this._triggerAxes = null;
-      this.aimMag = 0;
       this.clearInput();
       return;
     }
@@ -486,7 +486,7 @@ const PAD = {
     if (saved && saved[1] < axes.length) right = saved;
 
     for (const pair of [[9, 10], [6, 7], [7, 8]]) {
-      if (pair[0] === right[0] || pair[1] === right[1]) continue;
+      if (right.includes(pair[0]) || right.includes(pair[1])) continue;
       if (trigger(pair[0]) || trigger(pair[1])) continue;
       if (centered(pair[0]) && centered(pair[1])) { hat = pair; break; }
     }

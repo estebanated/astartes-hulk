@@ -281,19 +281,21 @@ def build_filter(asset):
         )
     # plain clip
     parts = []
-    if asset.get("start") is not None or asset.get("end") is not None:
-        a = "atrim="
-        if asset.get("start") is not None:
-            a += "start=%g:" % asset["start"]
-        if asset.get("end") is not None:
-            a += "end=%g" % asset["end"]
-        parts.append(a + ",asetpts=N/SR/TB")
+    start = asset.get("start")
+    end = asset.get("end")
+    if start is not None or end is not None:
+        trim_args = []
+        if start is not None:
+            trim_args.append("start=%g" % start)
+        if end is not None:
+            trim_args.append("end=%g" % end)
+        parts.append("atrim=" + ":".join(trim_args) + ",asetpts=N/SR/TB")
     fo = asset.get("fade_out")
     if fo:
-        end = asset.get("end")
         if end is None:
             raise SystemExit("fade_out on %s needs an explicit end" % asset["key"])
-        parts.append("afade=t=out:st=%g:d=%g" % (end - fo, fo))
+        dur = end - (start or 0)
+        parts.append("afade=t=out:st=%g:d=%g" % (max(0, dur - fo), fo))
     return ",".join(parts), False
 
 

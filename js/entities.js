@@ -116,7 +116,7 @@ class Door {
     if (this.broken || this.open === open) return false;
     if (open && this.locked) return false;
     this.open = open;
-    g.setTile(this.tx, this.ty, open ? T_FLOOR : T_DOOR);
+    g.setTile(this.tx, this.ty, open ? (g.baseFloor || T_FLOOR) : T_DOOR);
     if (!silent) SND.door(open);
     return true;
   }
@@ -135,7 +135,7 @@ class Door {
     this.broken = true;
     this.open = true;
     this.slide = 1;
-    g.setTile(this.tx, this.ty, T_FLOOR);
+    g.setTile(this.tx, this.ty, g.baseFloor || T_FLOOR);
     g.debris(this.x, this.y, 14);
     g.decal(this.x, this.y, 0.55, '#1b2028');
     g.shake(9);
@@ -373,7 +373,7 @@ class Nest {
 
   destroy(g) {
     this.dead = true;
-    g.setTile(this.tx, this.ty, T_FLOOR);
+    g.setTile(this.tx, this.ty, g.baseFloor || T_FLOOR);
     g.decal(this.x, this.y, 1.5, '#3a1d5c');
     g.gore(this.x, this.y, 0, 0, 46, '#7d4ac0');
     g.debris(this.x, this.y, 10);
@@ -400,7 +400,7 @@ class Nest {
    ========================================================================== */
 
 const PICKUP_INFO = {
-  sword:  { label: 'CHAI NSWORD',  color: '#ffd27a' },
+  sword:  { label: 'CHAINSWORD',  color: '#ffd27a' },
   bolter: { label: 'BOLTGUN',      color: '#ff9a5c' },
   melta:  { label: 'MELTAGUN',     color: '#7fe6ff' },
   meltaAmmo: { label: 'MELTA CANISTER', color: '#b6f2ff' },
@@ -466,6 +466,7 @@ class Proj {
           if (U.dist2(this.x, this.y, n.x, n.y) < (n.r + this.r) * (n.r + this.r)) {
             this.dead = true;
             this.detonate(g);
+            SND.boltImpact();
             n.hit(3, g);
             return;
           }
@@ -1169,7 +1170,8 @@ class Xeno {
         this.blocked += dt;
       }
     }
-    if (U.dist2(this.x, this.y, px, py) < 0.4 && this.state === 'hunt') this.blocked += dt;
+    const minMove = 24 * dt;
+    if (dt > 0 && U.dist2(this.x, this.y, px, py) < minMove * minMove && this.state === 'hunt') this.blocked += dt;
     else this.blocked = Math.max(0, this.blocked - dt * 2);
 
     if (this.blocked > 0.8) {

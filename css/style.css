@@ -149,7 +149,9 @@ body { user-select: none; cursor: crosshair; }
 .overlay.hidden { opacity: 0; pointer-events: none; }
 
 /* menuless chrome stops burning frames while a deck is being purged */
-.overlay.hidden * { animation-play-state: paused !important; }
+.overlay.hidden *,
+.overlay.hidden::before,
+.overlay.hidden::after { animation-play-state: paused !important; }
 
 /* film grain, drifting — the hulk is not a clean place */
 .overlay::before {
