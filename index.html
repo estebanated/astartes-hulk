@@ -1,0 +1,41 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>SPACE HULK: PURGE</title>
+<link rel="stylesheet" href="css/style.css">
+</head>
+<body>
+<div id="stage">
+  <canvas id="game" width="1280" height="720"></canvas>
+  <div id="scanlines" aria-hidden="true"></div>
+  <div id="vignette" aria-hidden="true"></div>
+  <div id="damage" aria-hidden="true"></div>
+
+  <div id="overlay" class="overlay hidden">
+    <div class="panel">
+      <div id="ovKicker" class="kicker"></div>
+      <h1 id="ovTitle"></h1>
+      <div id="ovSub" class="sub"></div>
+      <div id="ovBody" class="body"></div>
+      <div id="ovActions" class="actions"></div>
+      <div id="ovHint" class="hint"></div>
+    </div>
+  </div>
+
+  <div id="toast" class="toast"></div>
+</div>
+
+<script src="js/utils.js"></script>
+<script src="js/audio-assets.js"></script>
+<script src="js/audio.js"></script>
+<script src="js/levels.js"></script>
+<script src="js/entities.js"></script>
+<script src="js/player.js"></script>
+<script src="js/render.js"></script>
+<script src="js/gamepad.js"></script>
+<script src="js/ui.js"></script>
+<script src="js/main.js"></script>
+</body>
+</html>

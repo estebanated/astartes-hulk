@@ -1,0 +1,2144 @@
+<!DOCTYPE html>
+<html>
+<head><meta charset="utf-8"><title>smoke</title>
+<link rel="stylesheet" href="css/style.css">
+</head>
+<body>
+<div id="stage">
+  <canvas id="game" width="1280" height="720"></canvas>
+  <div id="scanlines"></div><div id="vignette"></div><div id="damage"></div>
+  <div id="overlay" class="overlay hidden">
+    <div class="panel">
+      <div id="ovKicker" class="kicker"></div>
+      <h1 id="ovTitle"></h1>
+      <div id="ovSub" class="sub"></div>
+      <div id="ovBody" class="body"></div>
+      <div id="ovActions" class="actions"></div>
+      <div id="ovHint" class="hint"></div>
+    </div>
+  </div>
+  <div id="toast" class="toast"></div>
+</div>
+
+<script>window.__SMOKE__ = true;</script>
+<script src="js/utils.js"></script>
+<script src="js/audio-assets.js"></script>
+<script src="js/audio.js"></script>
+<script src="js/levels.js"></script>
+<script src="js/entities.js"></script>
+<script src="js/player.js"></script>
+<script src="js/render.js"></script>
+<script src="js/gamepad.js"></script>
+<script src="js/ui.js"></script>
+<script src="js/main.js"></script>
+
+<script>
+/* ==========================================================================
+   Headless harness. Drives GAME.step() directly with synthetic input so we
+   exercise level load, pathing, combat, weapon/ammo, doors, nests, breaches,
+   death and level-clear without a human at the keyboard.
+   ========================================================================== */
+(function () {
+  const errors = [];
+  const log = [];
+  window.addEventListener('error', (e) => errors.push('window.error: ' + (e.message || e)));
+  window.addEventListener('unhandledrejection', (e) => errors.push('rejection: ' + (e.reason && e.reason.message || e.reason)));
+  const realError = console.error;
+  console.error = function () { errors.push('console.error: ' + [].join.call(arguments, ' ')); realError.apply(console, arguments); };
+
+  const $ = (id) => document.getElementById(id);
+  function report(html) { $('ovBody').innerHTML = html; $('overlay').classList.remove('hidden'); }
+
+  const CFG = { frames: 1400, render: 24 };
+  (location.hash || '').replace('#', '').split('&').forEach((kv) => {
+    const [k, v] = kv.split('=');
+    if (k && CFG[k] !== undefined) CFG[k] = parseInt(v, 10);
+  });
+
+  function nearestXeno(g) {
+    let best = null, bd = Infinity;
+    for (let i = 0; i < g.xenos.length; i++) {
+      const x = g.xenos[i];
+      if (x.dead) continue;
+      const d = (x.x - g.player.x) * (x.x - g.player.x) + (x.y - g.player.y) * (x.y - g.player.y);
+      if (d < bd) { bd = d; best = x; }
+    }
+    return best;
+  }
+
+  let stuckFrames = 0, lastPX = -1, lastPY = -1, detour = 0, detourDir = 1;
+
+  function synth(f, frames) {
+    const g = window.GAME;
+    const p = g.player;
+    // park the camera on the marine so the aim vector below is exact
+    g.renderer.camX = p.x;
+    g.renderer.camY = p.y;
+
+    const tgt = nearestXeno(g);
+    g.keys = Object.create(null);
+    g.pressed = Object.create(null);
+
+    if (tgt) {
+      const dx = tgt.x - p.x, dy = tgt.y - p.y;
+      const d = Math.hypot(dx, dy) || 1;
+      g.mouse.x = U.clamp(640 + dx, 20, 1260);
+      g.mouse.y = U.clamp(360 + dy, 20, 700);
+      // close in, then hold at chainsword range
+      const want = d > 34 ? 1 : -1;
+      if (Math.abs(dx) > 12) g.keys[dx * want > 0 ? 'right' : 'left'] = true;
+      if (Math.abs(dy) > 12) g.keys[dy * want > 0 ? 'down' : 'up'] = true;
+    } else {
+      const t = f / 60;
+      g.mouse.x = 640 + Math.cos(t * 1.3) * 420;
+      g.mouse.y = 360 + Math.sin(t * 1.3) * 260;
+      g.keys.right = Math.sin(t * 0.7) > 0;
+      g.keys.left = Math.sin(t * 0.7) <= 0;
+    }
+
+    /* crude unsticker so the bot can actually find its way through
+       corridors and bulkheads instead of grinding into a wall forever */
+    if (lastPX >= 0 && Math.hypot(p.x - lastPX, p.y - lastPY) < 0.6) stuckFrames++;
+    else stuckFrames = 0;
+    lastPX = p.x; lastPY = p.y;
+    if (stuckFrames > 12 && detour <= 0) { detour = 40; detourDir = Math.random() < 0.5 ? 1 : -1; stuckFrames = 0; }
+    if (detour > 0) {
+      detour--;
+      const ax = -(tgt ? (tgt.y - p.y) : 1) * detourDir;
+      const ay = (tgt ? (tgt.x - p.x) : 1) * detourDir;
+      g.keys = Object.create(null);
+      if (Math.abs(ax) > 0.5) g.keys[ax > 0 ? 'right' : 'left'] = true;
+      if (Math.abs(ay) > 0.5) g.keys[ay > 0 ? 'down' : 'up'] = true;
+    }
+
+    // open bulkheads in the way
+    const nearDoor = g.nearestDoor(p.x, p.y, 34);
+    if (nearDoor && nearDoor.solid) g.pressed.interact = true;
+
+    // swap to the bolter half the time so both weapons get exercised
+    if (f % 240 === 0) g.pendingSwitch = 'bolter';
+    if (f % 240 === 120) g.pendingSwitch = 'sword';
+    if (g.player.owned.bolter && g.player.reserve < 5) g.player.reserve = 40;
+
+    g.mouseLeft = true;
+    g.mouseRight = (f % 97) === 0;
+    if (f % 41 === 0) g.pressed.dash = true;
+  }
+
+  function run(frames, renderLast) {
+    const g = window.GAME;
+    const real = g.renderer.frame;
+    g.renderer.frame = function () {};
+    for (let f = 0; f < frames; f++) {
+      synth(f, frames);
+      try { g.step(1 / 60); } catch (e) { errors.push('step threw: ' + e.message + '\n' + e.stack); break; }
+      if (g.state === 'dead') break;
+      if (g.state === 'clear') break;
+    }
+    g.renderer.frame = real;
+    for (let f = 0; f < (renderLast || 0); f++) {
+      synth(f, renderLast);
+      try { g.step(1 / 60); } catch (e) { errors.push('render step threw: ' + e.message + '\n' + e.stack); break; }
+    }
+  }
+
+  function levelTest(i) {
+    const g = window.GAME;
+    g.startLevel(i);
+    const L = g.level;
+    const before = {
+      xenos: g.xenos.length,
+      nests: g.nests.length,
+      doors: g.doors.length,
+      pickups: g.pickups.length,
+      openTiles: g.openTiles.length / 2,
+    };
+    // make sure every objective type gets exercised
+    g.player.owned.bolter = true;
+    g.player.mag = 8; g.player.reserve = 64;
+    g.player.armor = 3;
+
+    run(CFG.frames, CFG.render);
+
+    const after = {
+      xenos: g.liveXenos(),
+      nests: g.nests.filter((n) => !n.dead).length,
+      kills: g.kills,
+      score: g.score,
+      bestCombo: g.bestCombo,
+      state: g.state,
+      time: +g.time.toFixed(1),
+      playerHp: g.player.armor,
+      breaches: g.level.breach ? true : false,
+      particlesAlive: g.fx.parts.filter((p) => p.life > 0).length,
+    };
+    log.push(Object.assign({ level: i + 1, name: L.name, before, after }));
+    return after;
+  }
+
+  function deathTest() {
+    const g = window.GAME;
+    g.startLevel(0);
+    g.player.armor = 0;
+    g.player.invuln = 0;
+    g.player.hit(g);
+    const died = g.state === 'dead';
+    for (let f = 0; f < 120; f++) g.step(1 / 60);
+    const overlayShown = !$('overlay').classList.contains('hidden');
+    g.restart();
+    return { died, overlayShown, restarted: g.state === 'play' && g.player.armor > 0 };
+  }
+
+  function clearTest() {
+    const g = window.GAME;
+    g.startLevel(0);
+    for (let i = 0; i < g.xenos.length; i++) g.xenos[i].dead = true;
+    g.xenos.length = 0;
+    let ok = false;
+    try { g.checkObjective(); ok = g.state === 'clear'; } catch (e) { errors.push('clear threw: ' + e.message); }
+    return ok;
+  }
+
+  function nestPurgeTest() {
+    const g = window.GAME;
+    g.startLevel(1);
+    g.player.armor = 3;
+    for (let i = 0; i < g.nests.length; i++) g.nests[i].destroy(g);
+    let purge = false;
+    try { g.checkObjective(); purge = g.purgeTimer > 0; } catch (e) { errors.push('purge threw: ' + e.message); }
+    run(400, 0);
+    return { purge, ended: g.state === 'clear', killed: g.kills };
+  }
+
+  /** Empty deck, marine at full kit, nothing to interfere with the test. */
+  function solo(i) {
+    const g = window.GAME;
+    g.startLevel(i || 0);
+    g.xenos.length = 0;
+    g.projs.length = 0;
+    g.nests.forEach((n) => { n.dead = true; });
+    g.player.armor = 3;
+    g.player.invuln = 0;
+    g.mouseLeft = false;
+    g.keys = Object.create(null);
+    g.pressed = Object.create(null);
+    g.renderer.camX = g.player.x;
+    g.renderer.camY = g.player.y;
+    return g;
+  }
+
+  function idleRun(g, frames) {
+    const real = g.renderer.frame;
+    g.renderer.frame = function () {};
+    for (let f = 0; f < frames; f++) {
+      g.keys = Object.create(null);
+      g.pressed = Object.create(null);
+      try { g.step(1 / 60); } catch (e) { errors.push('idleRun threw: ' + e.message); break; }
+    }
+    g.renderer.frame = real;
+  }
+
+  /** How many frames of sustained fire does it take to drop each breed? */
+  function ttk(type, weapon) {
+    const g = solo(0);
+    g.player.weapon = weapon;
+    g.player.owned[weapon] = true;
+    if (weapon === 'bolter') { g.player.mag = 8; g.player.reserve = 40; }
+    if (weapon === 'melta') { g.player.meltaMag = 3; g.player.meltaReserve = 6; }
+    const x = g.spawnXeno(type, g.player.x + 36, g.player.y, false);
+    x.birth = 0;
+    x.stagger = 999;         // hold it still; we are measuring damage, not AI
+    x.state = 'idle';
+    g.mouse.x = 640 + 36; g.mouse.y = 360;
+    g.mouseLeft = true;
+
+    const real = g.renderer.frame; g.renderer.frame = function () {};
+    let frames = 0;
+    while (!x.dead && frames < 600) {
+      // keep the target pinned in front of the marine: knockback would
+      // otherwise drift a heavy xeno out of the arc over a long measurement
+      x.x = g.player.x + 36; x.y = g.player.y;
+      x.vx = 0; x.vy = 0;
+      g.keys = Object.create(null); g.pressed = Object.create(null);
+      g.step(1 / 60);
+      frames++;
+    }
+    g.renderer.frame = real;
+    const out = { type, weapon, dead: x.dead, frames, hpLeft: x.hp };
+    g.xenos.length = 0;
+    return out;
+  }
+
+  /** The meltagun lances everything in a corridor ahead, and only that. */
+  function meltaTest() {
+    const g = solo(0);
+    g.player.weapon = 'melta';
+    g.player.owned.melta = true;
+    g.player.meltaMag = 3;
+    g.player.meltaReserve = 3;
+
+    const row = [];
+    for (let i = 0; i < 4; i++) {
+      const x = g.spawnXeno('gaunt', g.player.x + 40 + i * 26, g.player.y, false);
+      x.birth = 0; x.stagger = 999; x.state = 'idle';
+      row.push(x);
+    }
+    const off = g.spawnXeno('gaunt', g.player.x + 60, g.player.y + 90, false);
+    off.birth = 0; off.stagger = 999; off.state = 'idle';
+
+    g.mouse.x = 640 + 100; g.mouse.y = 360;
+    g.mouseLeft = true;
+    const real = g.renderer.frame; g.renderer.frame = function () {};
+    for (let f = 0; f < 6; f++) {
+      g.keys = Object.create(null); g.pressed = Object.create(null);
+      g.step(1 / 60);
+    }
+    g.renderer.frame = real;
+
+    // one real rendered frame while the lance is still burning
+    g.keys = Object.create(null); g.pressed = Object.create(null);
+    g.step(1 / 60);
+
+    const out = {
+      killedInBeam: row.filter((x) => x.dead).length,
+      spared: !off.dead,
+      spent: g.player.meltaMag === 2,
+    };
+    g.xenos.length = 0;
+    return out;
+  }
+
+  /** The final deck must field a boss, and the boss must gate the clear. */
+  function bossTest() {
+    const g = window.GAME;
+    g.startLevel(4);
+    const boss = g.xenos.find((x) => x.def.boss);
+    const info = boss ? { name: boss.def.name, hp: boss.maxHp, r: boss.r, ranged: !!boss.def.ranged } : null;
+
+    const real = g.renderer.frame; g.renderer.frame = function () {};
+    g.player.invuln = 30;
+    g.player.armor = 3;
+
+    // wipe the chimneys — the deck must stay open while the boss lives
+    for (let i = 0; i < g.nests.length; i++) g.nests[i].dead = true;
+    for (let f = 0; f < 10; f++) {
+      g.keys = Object.create(null); g.pressed = Object.create(null);
+      g.step(1 / 60);
+    }
+    const gatedWhileAlive = g.state === 'play' && g.purgeTimer <= 0;
+
+    // now put it down: the purge should begin
+    const swordsToKill = info ? Math.ceil(info.hp / PLAYER.swordDamage) : 0;
+    const meltasToKill = info ? Math.ceil(info.hp / (PLAYER.meltaDamage * PLAYER.meltaBossMult)) : 0;
+    if (boss) boss.hit(999, 1, 0, g);
+    for (let f = 0; f < 12; f++) {
+      g.keys = Object.create(null); g.pressed = Object.create(null);
+      g.step(1 / 60);
+    }
+    g.renderer.frame = real;
+    const clearedAfterBoss = g.purgeTimer > 0 || g.state === 'clear';
+    return { info, gatedWhileAlive, clearedAfterBoss, swordsToKill, meltasToKill };
+  }
+
+  /** The lance burns through thin bulkheads, but not thick ones. */
+  function pierceTest() {
+    const g = solo(0);
+    const real = g.renderer.frame;
+    const fire = () => {
+      g.renderer.frame = function () {};
+      for (let f = 0; f < 4; f++) {
+        g.keys = Object.create(null); g.pressed = Object.create(null);
+        g.step(1 / 60);
+      }
+    };
+    const aim = () => { g.mouse.x = 640 + 220; g.mouse.y = 360; g.mouseLeft = true; };
+
+    // thin bulkhead — one tile. The lance should burn through it.
+    let ty = (g.player.y / TILE) | 0, tx = (g.player.x / TILE) | 0;
+    g.setTile(tx + 3, ty, T_WALL);
+    const a = g.spawnXeno('gaunt', (tx + 5) * TILE + 16, g.player.y, false);
+    a.birth = 0; a.stagger = 999; a.state = 'idle';
+    g.player.owned.melta = true; g.player.weapon = 'melta';
+    g.player.meltaMag = 3; g.player.meltaReserve = 0;
+    aim(); fire();
+    const thinPierced = a.dead;
+    const thinRubble = g.tiles[ty * g.w + (tx + 3)] === T_RUBBLE;
+    const thinWalkable = !Physics.solidAt(g, (tx + 3) * TILE + 16, ty * TILE + 16);
+
+    // thick bulkhead — three tiles. The lance should stop inside it.
+    g.startLevel(0);
+    ty = (g.player.y / TILE) | 0; tx = (g.player.x / TILE) | 0;
+    for (let k = 3; k <= 5; k++) g.setTile(tx + k, ty, T_WALL);
+    const b = g.spawnXeno('gaunt', (tx + 7) * TILE + 16, g.player.y, false);
+    b.birth = 0; b.stagger = 999; b.state = 'idle';
+    g.player.owned.melta = true; g.player.weapon = 'melta';
+    g.player.meltaMag = 3; g.player.meltaReserve = 0;
+    aim(); fire();
+    const thickBlocked = !b.dead;
+
+    g.renderer.frame = real;
+    g.xenos.length = 0;
+    return { thinPierced, thinRubble, thinWalkable, thickBlocked };
+  }
+
+  /** One bolt should shred a tight knot of gaunts. */
+  function boltSplashTest() {
+    const g = solo(0);
+    g.player.weapon = 'bolter';
+    g.player.owned.bolter = true;
+    g.player.mag = 8;
+    const row = [];
+    for (let i = 0; i < 3; i++) {
+      const x = g.spawnXeno('gaunt', g.player.x + 120 + i * 14, g.player.y, false);
+      x.birth = 0; x.stagger = 999;
+      row.push(x);
+    }
+    g.mouse.x = 640 + 140; g.mouse.y = 360;
+    g.mouseLeft = true;
+    const real = g.renderer.frame; g.renderer.frame = function () {};
+    for (let f = 0; f < 40; f++) {
+      g.keys = Object.create(null); g.pressed = Object.create(null);
+      g.step(1 / 60);
+    }
+    g.renderer.frame = real;
+    const killed = row.filter((x) => x.dead).length;
+    g.xenos.length = 0;
+    return { cluster: 3, killed };
+  }
+
+  function doorTest() {
+    const g = solo(0);
+    const d = g.doors.find((x) => !x.broken);
+    const startHp = d.hp;
+    d.setOpen(g, true);
+    for (let i = 0; i < 120; i++) d.update(1 / 60);
+    const openSlide = d.slide;
+    const passableOpen = !Physics.solidAt(g, d.x, d.y);
+    d.setOpen(g, false);
+    for (let i = 0; i < 120; i++) d.update(1 / 60);
+    const closedSlide = d.slide;
+    const solidClosed = Physics.solidAt(g, d.x, d.y);
+    d.hit(1, g); d.hit(1, g); d.hit(1, g); d.hit(1, g);
+    const broken = d.broken && !Physics.solidAt(g, d.x, d.y) &&
+      g.tiles[d.ty * g.w + d.tx] === T_FLOOR;
+    return {
+      startHp, passableOpen, solidClosed, broken,
+      openSlide: +openSlide.toFixed(3),
+      fullyOpen: openSlide === 1,
+      fullyClosed: closedSlide === 0,
+    };
+  }
+
+  /** A fully open door draws no leaf, only the frame and its green light. */
+  function doorPaintTest() {
+    const cv = U.makeCanvas(32, 32);
+    const c = cv.getContext('2d');
+    const d = new Door(0, 0, 'h');
+    d.x = 16; d.y = 16;
+    const leafPixels = () => {
+      const data = c.getImageData(0, 0, 32, 32).data;
+      let n = 0;
+      for (let i = 0; i < data.length; i += 4) {
+        if (data[i] === 44 && data[i + 1] === 54 && data[i + 2] === 68) n++;
+      }
+      return n;
+    };
+    c.clearRect(0, 0, 32, 32);
+    d.slide = 0;
+    window.GAME.renderer.drawDoor(c, d);
+    const closedLeaf = leafPixels();
+    c.clearRect(0, 0, 32, 32);
+    d.slide = 1;
+    window.GAME.renderer.drawDoor(c, d);
+    const openLeaf = leafPixels();
+    return { closedLeaf, openLeaf, clearOpening: openLeaf === 0 };
+  }
+
+  function nestSpawnTest() {
+    const g = window.GAME;
+    g.startLevel(3);
+    g.xenos.length = 0;
+    g.nests.forEach((n) => { n.timer = 0.05; n.stunned = 0; });
+    const real = g.renderer.frame; g.renderer.frame = function () {};
+    for (let f = 0; f < 300; f++) {
+      g.keys = Object.create(null); g.pressed = Object.create(null);
+      g.mouseLeft = false;
+      g.player.invuln = 5;
+      g.step(1 / 60);
+    }
+    g.renderer.frame = real;
+    const spawned = g.xenos.length;
+    const kinds = [...new Set(g.xenos.map((x) => x.type))];
+    return { spawned, kinds };
+  }
+
+  function contactDeathTest() {
+    const g = solo(0);
+    g.player.armor = 0;
+    const x = g.spawnXeno('gaunt', g.player.x + 16, g.player.y, false);
+    x.birth = 0; x.state = 'hunt'; x.facing = Math.PI;
+    idleRun(g, 40);
+    return { died: g.state === 'dead' };
+  }
+
+  /** The deck roster: click selects, Enter / double-click deploys, Esc backs out. */
+  function levelSelectTest() {
+    const g = window.GAME;
+    const prevUnlocked = UI.save.unlocked;
+    UI.save.unlocked = LEVELS.length - 1;
+
+    const ovTitle = () => document.getElementById('ovTitle').innerHTML;
+    const cards = () => document.querySelectorAll('.levels .level');
+
+    // a single click selects the deck but does not start it
+    g.toTitle();
+    UI.showLevels();
+    cards()[2].dispatchEvent(new MouseEvent('click', { bubbles: true }));
+    const clickSelectsOnly = UI.selectedLevel === 2 &&
+      cards()[2].classList.contains('selected') && g.state === 'menu';
+
+    // Enter deploys the selected deck
+    window.dispatchEvent(new KeyboardEvent('keydown', { code: 'Enter' }));
+    const enterStarts = g.state === 'play' && g.levelIndex === 2;
+
+    // double-clicking a deck deploys it directly
+    g.toTitle();
+    UI.showLevels();
+    cards()[4].dispatchEvent(new MouseEvent('dblclick', { bubbles: true }));
+    const dblStarts = g.state === 'play' && g.levelIndex === 4;
+
+    // Escape backs out of the roster instead of deploying
+    g.toTitle();
+    UI.showLevels();
+    UI.secondary();
+    const escBacks = g.state === 'menu' && ovTitle().indexOf('SELECT') === -1;
+
+    // the briefing button opens the briefing for the currently selected deck
+    g.toTitle();
+    UI.showLevels();
+    UI.selectedLevel = 1;
+    document.querySelector('#ovActions button[data-action="briefing"]')
+      .dispatchEvent(new MouseEvent('click', { bubbles: true }));
+    const briefOpens = ovTitle().indexOf('GUNNERY') >= 0;
+
+    UI.save.unlocked = prevUnlocked;
+    g.toTitle();
+    return { clickSelectsOnly, enterStarts, dblStarts, escBacks, briefOpens };
+  }
+
+  /**
+   * Build the audio graph, fire every SFX once, then sweep the arrangement by
+   * jumping to one bar in each of the six sections. Proves the whole music and
+   * sound-effect surface schedules without throwing.
+   */
+  async function audioTest() {
+    if (!SND.unlock()) return { skipped: 'no AudioContext' };
+    SND.setMuted(false);
+    SND.startMusic();
+
+    const calls = ['boltgun', 'boltImpact', 'chainBite', 'chainSwing', 'chomp', 'gore', 'screech', 'leap',
+      'spine', 'armour', 'marineDown', 'door', 'breach', 'stomp', 'step', 'dash', 'shove',
+      'pickup', 'dry', 'reload', 'ui', 'fanfare', 'failure', 'chainStart', 'chainRev',
+      'chainStop', 'stab', 'riser', 'hush', 'melta', 'tyrantRoar', 'quake', 'crumble'];
+    for (const name of calls) {
+      try {
+        if (name === 'chainRev') SND.chainRev(0.8);
+        else if (name === 'hush') SND.hush(true);
+        else if (name === 'door' || name === 'ui' || name === 'screech') SND[name](true);
+        else if (name === 'gore') SND.gore(1.2);
+        else if (name === 'stab' || name === 'riser') SND[name](0.7);
+        else SND[name]();
+      } catch (e) { errors.push('sfx ' + name + ' threw: ' + e.message); }
+    }
+    SND.hush(false);
+    SND.chainStop();
+
+    const bars = [];
+    for (const bar of [0, 4, 7, 8, 16, 20, 23, 24]) {
+      try {
+        SND.jumpToBar(bar);
+        SND.setIntensity(bar >= 8 && bar < 20 ? 0.9 : 0.35);
+        await new Promise((r) => setTimeout(r, 130));
+        bars.push(bar);
+      } catch (e) { errors.push('bar ' + bar + ' threw: ' + e.message); }
+    }
+
+    SND.stopMusic();
+
+    // the inlined sample bank should decode here too; if a codec is refused
+    // the game still runs on the synth, so report rather than fail hard
+    await new Promise((r) => setTimeout(r, 500));
+    const want = ['chainIdle', 'chainRev', 'chainBite', 'bolterShot', 'bolterHit', 'meltaShot', 'music', 'musicTitle'];
+    const keys = SND.sampleKeys;
+    const missing = want.filter((k) => keys.indexOf(k) < 0);
+
+    let bank = { decoded: keys.length, missing: missing, modeSwitch: false, sceneSwitch: false };
+    try {
+      SND.startMusic();
+      SND.chainStart(); SND.chainRev(1); SND.chainStop();
+      SND.boltgun(); SND.boltImpact(); SND.melta(); SND.chainBite();
+      SND.chainSwing(true); SND.chainSwing(true);   // fresh rev + the no-overlap lock
+      SND.jumpToBar(3);
+      const pre = SND.musicMode;
+      SND.setMusicMode('synth');
+      const mid = SND.musicMode;
+      SND.setMusicMode('sample');
+      bank.modeSwitch = (pre === 'sample' && mid === 'synth' && SND.musicMode === 'sample');
+      const scenePre = SND.musicScene;
+      SND.setMusicScene('title');
+      const titleScene = SND.musicScene;
+      const titleAsset = SND.musicAsset;
+      SND.setMusicScene('deck');
+      bank.sceneSwitch = (scenePre === 'deck' && titleScene === 'title' &&
+        titleAsset === 'musicTitle' && SND.musicScene === 'deck' && SND.musicAsset === 'music');
+      SND.stopMusic();
+    } catch (e) { errors.push('sampled sfx threw: ' + e.message); }
+
+    SND.setMuted(true);
+    return { sfx: calls.length, bars, bank };
+  }
+
+  function walkabilityTest() {
+    // every spawn / pickup / nest must sit on reachable deck
+    const bad = [];
+    for (let li = 0; li < LEVELS.length; li++) {
+      const L = Levels.build(li);
+      const p = L.playerStart;
+      const px = (p.x / TILE) | 0, py = (p.y / TILE) | 0;
+      const seen = new Set([py * L.w + px]);
+      const q = [py * L.w + px];
+      while (q.length) {
+        const c = q.shift();
+        const cx = c % L.w, cy = (c / L.w) | 0;
+        for (let dy = -2; dy <= 2; dy++) for (let dx = -2; dx <= 2; dx++) {
+          if (dx === 0 && dy === 0) continue;
+          const nx = cx + dx, ny = cy + dy;
+          if (nx < 0 || ny < 0 || nx >= L.w || ny >= L.h) continue;
+          const ni = ny * L.w + nx;
+          if (seen.has(ni)) continue;
+          const t = L.tiles[ni];
+          if (t === T_WALL || t === T_VOID) continue;
+          seen.add(ni); q.push(ni);
+        }
+      }
+      L.spawns.forEach((s) => {
+        const i = ((s.y / TILE) | 0) * L.w + ((s.x / TILE) | 0);
+        if (!seen.has(i)) bad.push(`L${li + 1} ${s.type} at tile ${(s.x / TILE) | 0},${(s.y / TILE) | 0}`);
+      });
+      L.pickups.forEach((s) => {
+        const i = ((s.y / TILE) | 0) * L.w + ((s.x / TILE) | 0);
+        if (!seen.has(i)) bad.push(`L${li + 1} pickup ${s.kind} at tile ${(s.x / TILE) | 0},${(s.y / TILE) | 0}`);
+      });
+      L.nests.forEach((s) => {
+        const ti = s.ty * L.w + s.tx;
+        let adj = false;
+        for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) {
+          const ni = (s.ty + dy) * L.w + (s.tx + dx);
+          if (seen.has(ni)) adj = true;
+        }
+        if (!adj) bad.push(`L${li + 1} nest at tile ${s.tx},${s.ty} unreachable`);
+      });
+    }
+    return bad;
+  }
+
+  /* The guns carry a little magnetism: a xeno just off the crosshair bends the
+     shot, but one well off it, out of range, or behind a bulkhead does not. */
+  function autoAimTest() {
+    const g = solo(0);
+    const p = g.player;
+    const A0 = 0;                                   // aim due east
+    const put = (bearing, dist) => {
+      g.xenos.length = 0;
+      const x = g.spawnXeno('gaunt',
+        p.x + Math.cos(bearing) * dist, p.y + Math.sin(bearing) * dist, false);
+      x.birth = 0;
+      return x;
+    };
+
+    // 1 · just inside the cone — the shot bends toward it
+    put(0.10, 200);
+    const bent = p.assistAim(g, A0);
+    if (!(bent > A0 && bent <= 0.10 + 1e-9)) {
+      errors.push('autoAim: in-cone xeno did not bend the shot (' + bent + ')');
+    }
+
+    // 2 · well outside the cone — hands off
+    put(0.60, 100);
+    const wide = p.assistAim(g, A0);
+    if (Math.abs(wide - A0) > 1e-9) errors.push('autoAim: out-of-cone xeno bent the shot');
+
+    // 3 · beyond the assist range — hands off
+    put(0.0, PLAYER.aimAssistRange + 60);
+    const far = p.assistAim(g, A0);
+    if (Math.abs(far - A0) > 1e-9) errors.push('autoAim: out-of-range xeno bent the shot');
+
+    // 4 · a bulkhead in the way — hands off
+    const x = put(0.0, 200);
+    const tx = ((p.x + x.x) / 2 / TILE) | 0, ty = (p.y / TILE) | 0;
+    const was = g.tiles[ty * g.w + tx];
+    g.setTile(tx, ty, T_WALL);
+    const wall = p.assistAim(g, A0);
+    g.setTile(tx, ty, was);
+    if (Math.abs(wall - A0) > 1e-9) errors.push('autoAim: shot bent through a bulkhead');
+
+    g.xenos.length = 0;
+    return {
+      inCone: +bent.toFixed(4), outOfCone: +wide.toFixed(4),
+      outOfRange: +far.toFixed(4), behindWall: +wall.toFixed(4),
+    };
+  }
+
+  /* The deck must read red for Astartes blood and violet for Tyranid ichor. */
+  function fluidTest() {
+    const cases = {
+      '#8f1f2f': 'blood',   // marine wounded
+      '#4a060c': 'blood',   // marine hit decal
+      '#5c0710': 'blood',   // marine death decal
+      '#7d4ac0': 'ichor',   // xeno gore / chimney hit
+      '#3a1d5c': 'ichor',   // xeno + chimney decal
+      '#6d43a8': 'ichor',   // chimney birth puff
+      '#ffd6c0': null,      // impact flash, not a fluid
+    };
+    const got = {};
+    for (const c in cases) {
+      const k = fluidKind(c);
+      got[c] = k;
+      if (k !== cases[c]) errors.push('fluid: ' + c + ' -> ' + k + ' (want ' + cases[c] + ')');
+    }
+    return got;
+  }
+
+  /* A spore chimney may keep at most broodCap of its own children alive, and it
+     must be able to breed again once that brood has been killed. */
+  function nestCapTest() {
+    const g = window.GAME;
+    g.startLevel(1);                       // deck 2 — two chimneys
+    const nest = g.nests[0];
+    const cap = nest.broodCap;
+    g.spawnCap = 999;                      // isolate the chimney's own brood cap
+    // Force births: ready the chimney every frame and let it try 240 times.
+    for (let i = 0; i < 240; i++) {
+      nest.timer = 0;
+      nest.update(1 / 60, g);
+    }
+    const brood = nest.liveBrood(g);
+    if (brood > cap) errors.push('nestCap: brood ' + brood + ' exceeded cap ' + cap);
+    if (brood < cap) errors.push('nestCap: only reached ' + brood + ' of ' + cap + ' slots');
+
+    // Kill the brood off; the chimney must be free to breed again.
+    for (let i = 0; i < g.xenos.length; i++) {
+      if (g.xenos[i].nest === nest) g.xenos[i].dead = true;
+    }
+    const freed = nest.liveBrood(g);
+    nest.timer = 0;
+    nest.update(1 / 60, g);
+    const refilled = nest.liveBrood(g);
+    if (freed !== 0) errors.push('nestCap: brood not cleared (' + freed + ')');
+    if (refilled < 1) errors.push('nestCap: chimney did not breed after its brood died');
+    return { cap: cap, brood: brood, refilled: refilled };
+  }
+
+  /* Holding the attack button must fire exactly ONE fresh chainsword rev, even
+     though it re-swings many times — the bug this guards against was a 2 s rev
+     sample restarting on every 0.28 s swing. */
+  function revEdgeTest() {
+    const g = window.GAME;
+    g.startLevel(0);
+    const p = g.player;
+    p.dead = false;
+    p.weapon = 'sword';
+    p.owned.sword = true;
+    p.dash = 0; p.dashCd = 0; p.swing = 0; p.attackHeld = false;
+
+    const seen = [];
+    const real = SND.chainSwing;
+    SND.chainSwing = function (fresh) { seen.push(!!fresh); };
+    const input = {
+      attack: true, moveX: 0, moveY: 0, wx: p.x + 100, wy: p.y,
+      dash: false, shove: false, interact: false, switchTo: null,
+    };
+    try {
+      for (let f = 0; f < 30; f++) {
+        p.swing = 0;                 // let it re-swing every frame
+        p.update(1 / 60, g, input);
+      }
+    } finally {
+      SND.chainSwing = real;
+    }
+    const fresh = seen.filter(Boolean).length;
+    if (seen.length < 20) errors.push('revEdge: expected many swings, got ' + seen.length);
+    if (fresh !== 1) errors.push('revEdge: expected exactly 1 fresh rev, got ' + fresh);
+    return { swings: seen.length, fresh: fresh };
+  }
+
+  /* Chainsword and bolter rounds only scab a bulkhead. The melta burns the
+     block out, leaves walkable rubble, and spills chunks onto the deck. */
+  function wallTest() {
+    const g = solo(0);
+    const w = g.w;
+    let tx = -1, ty = -1;
+    for (let y = 1; y < g.h - 1 && tx < 0; y++) {
+      for (let x = 1; x < g.w - 1; x++) {
+        if (g.tiles[y * w + x] === T_WALL &&
+            g.tiles[y * w + x + 1] === T_FLOOR &&
+            g.tiles[y * w + x - 1] === T_WALL) { tx = x; ty = y; break; }
+      }
+    }
+    if (tx < 0) return { error: 'no wall tile found' };
+
+    const px = tx * TILE + 16, py = ty * TILE + 16;
+    const solidBefore = Physics.solidAt(g, px, py);
+
+    const chipped = g.damageWall(px, py, 1);
+    const chipPlate = g.tiles[ty * w + tx] === T_WALL_D;
+    const chipStaysSolid = Physics.solidAt(g, px, py);
+    const chipBits = g.rubble.slice();
+
+    const again = g.damageWall(px, py, 1);          // a second bolt just scabs it
+    const secondKept = again === false && g.tiles[ty * w + tx] === T_WALL_D;
+
+    const burned = g.damageWall(px, py, 2);
+    const rubble = g.tiles[ty * w + tx] === T_RUBBLE;
+    const walkable = !Physics.solidAt(g, px, py);
+    const neighbourCracked = g.tiles[ty * w + tx - 1] === T_WALL_D;
+    const meltBits = g.rubble.slice(chipBits.length);
+
+    let rubbleOnFloor = true, rubbleAdjacent = true;
+    for (let i = 0; i < g.rubble.length; i++) {
+      const r = g.rubble[i];
+      const rtx = (r.x / TILE) | 0, rty = (r.y / TILE) | 0;
+      const rt = g.tiles[rty * w + rtx];
+      if (rt !== T_FLOOR && rt !== T_GRATE && rt !== T_RUBBLE) rubbleOnFloor = false;
+      if (rtx === tx && rty === ty) rubbleAdjacent = false;
+      if (Math.abs(rtx - tx) > 1 || Math.abs(rty - ty) > 1) rubbleAdjacent = false;
+    }
+    const chipMax = chipBits.length ? Math.max(...chipBits.map((r) => r.w)) : 0;
+    const meltMax = meltBits.length ? Math.max(...meltBits.map((r) => r.w)) : 0;
+    if (!chipBits.length) errors.push('wall: chip left no rubble on the deck');
+    if (!meltBits.length) errors.push('wall: melta left no rubble on the deck');
+    if (!rubbleOnFloor) errors.push('wall: rubble landed outside a floor tile');
+    if (!rubbleAdjacent) errors.push('wall: rubble landed outside the adjacent tiles');
+    if (meltMax <= chipMax) errors.push('wall: melta rubble is not larger than chip rubble');
+
+    return {
+      solidBefore, chipped, chipPlate, chipStaysSolid, secondKept,
+      burned, rubble, walkable, neighbourCracked,
+      chipRubble: chipBits.length, meltRubble: meltBits.length,
+      chipMax: +chipMax.toFixed(2), meltMax: +meltMax.toFixed(2),
+      rubbleOnFloor, rubbleAdjacent,
+    };
+  }
+
+  /* The chainsword's own swing should scab whatever bulkhead it lands on. */
+  function swordChipTest() {
+    const g = solo(1);
+    const p = g.player;
+    const ptx = (p.x / TILE) | 0, pty = (p.y / TILE) | 0;
+    g.setTile(ptx + 1, pty, T_WALL);
+    p.aim = 0;
+    p.swingHits = new Set();
+    p.meleeSweep(g);
+    const plate = g.tiles[pty * g.w + ptx + 1];
+    return {
+      plate: plate === T_WALL_D ? 'damaged' : (plate === T_WALL ? 'intact' : plate),
+      stillSolid: Physics.solidAt(g, (ptx + 1) * TILE + 16, pty * TILE + 16),
+    };
+  }
+
+  /** The swipe cuts at its original reach; a wider ring only bats xenos away. */
+  function swordHitboxTest() {
+    const g = solo(0);
+    const p = g.player;
+    p.aim = 0;
+    p.swingHits = new Set();
+
+    const core = g.spawnXeno('warrior', p.x + 36, p.y, false);
+    const outer = g.spawnXeno('warrior', p.x + 72, p.y, false);
+    const edge = g.spawnXeno('warrior', p.x + 55, p.y + 45, false);
+    const far = g.spawnXeno('gaunt', p.x + 120, p.y, false);
+    [core, outer, edge, far].forEach((x) => { if (x) x.birth = 0; });
+
+    const dmg = PLAYER.swordDamage;
+    p.meleeSweep(g);
+
+    const outerKnocked = !!outer && outer.vx > 150;
+    const outerShoved = !!outer && outer.stagger >= PLAYER.swordKnockTime - 0.001;
+
+    // Let the shove play out its stagger and measure the actual displacement.
+    const x0 = outer ? outer.x : 0;
+    for (let f = 0; f < 11 && outer; f++) outer.update(1 / 60, g);
+    const moved = outer ? +(outer.x - x0).toFixed(1) : 0;
+
+    return {
+      coreCut: !!core && core.hp === core.def.hp - dmg,
+      outerUnhurt: !!outer && outer.hp === outer.def.hp,
+      outerKnocked,
+      outerShoved,
+      outerMoved: moved,          // one warrior body length = 28 px
+      edgeUnhurt: !!edge && edge.hp === edge.def.hp,
+      edgeKnocked: !!edge && Math.hypot(edge.vx, edge.vy) > 150,
+      farUntouched: !!far && far.hp === far.def.hp && far.vx === 0 && far.vy === 0,
+    };
+  }
+
+  /** The shove and the chainsword dash both hold a xeno for 0.75 s. */
+  function stunTest() {
+    const g = solo(0);
+    const p = g.player;
+    p.aim = 0;
+
+    const shoved = g.spawnXeno('gaunt', p.x + 30, p.y, false);
+    shoved.birth = 0;
+    p.shoveCd = 0;
+    p.doShove(g);
+
+    g.xenos.length = 0;
+    p.weapon = 'sword';
+    p.dashDir = 0;
+    p.dashHits = new Set();
+    const dashed = g.spawnXeno('gaunt', p.x + 30, p.y, false);
+    p.dashStrike(g);
+
+    return { shoveStun: shoved.stagger, dashStun: dashed.stagger, want: PLAYER.shoveStun };
+  }
+
+  /** A roll empowers the next chainsword cut and the next shove. */
+  function dashBoostTest() {
+    const g = solo(0);
+    const p = g.player;
+    p.aim = 0;
+    p.weapon = 'sword';
+
+    const warrior = g.spawnXeno('warrior', p.x + 36, p.y, false);
+    warrior.birth = 0;
+    p.swingHits = new Set();
+    p.swingEmpowered = false;
+    p.meleeSweep(g);
+    const normalHp = warrior.hp;
+
+    warrior.hp = warrior.def.hp;
+    warrior.dead = false;
+    warrior.x = p.x + 36; warrior.y = p.y;
+    warrior.vx = warrior.vy = 0; warrior.stagger = 0;
+    p.swingHits = new Set();
+    p.swingEmpowered = true;
+    p.meleeSweep(g);
+    const boostedHp = warrior.hp;
+
+    g.xenos.length = 0;
+    const shoved = g.spawnXeno('gaunt', p.x + 30, p.y, false);
+    shoved.birth = 0;
+    p.shoveCd = 0;
+    p.dashBoost = 0;
+    p.doShove(g);
+    const normalPush = shoved.vx;
+
+    shoved.vx = 0; shoved.vy = 0; shoved.stagger = 0;
+    p.shoveCd = 0;
+    p.dashBoost = PLAYER.dashBoostWindow;
+    p.doShove(g);
+    const boostedPush = shoved.vx;
+
+    return {
+      normalCut: normalHp,
+      boostedCut: boostedHp,
+      doubleDamage: normalHp - boostedHp === PLAYER.swordDamage,
+      normalPush: Math.round(normalPush),
+      boostedPush: Math.round(boostedPush),
+      doublePush: boostedPush > normalPush * 1.9,
+    };
+  }
+
+  /** A bulkhead stops the powered shove; it cannot reach through it. */
+  function shoveWallTest() {
+    const g = solo(0);
+    const p = g.player;
+    p.aim = 0;
+    p.shoveCd = 0;
+
+    // Put a single bulkhead tile between the marine and the xeno.
+    const wx = ((p.x + 32) / TILE) | 0;
+    const wy = (p.y / TILE) | 0;
+    g.setTile(wx, wy, T_WALL);
+    const x = g.spawnXeno('gaunt', p.x + 64, p.y, false);
+    x.birth = 0;
+    p.doShove(g);
+    const blocked = { vx: x.vx, stagger: x.stagger };
+
+    g.setTile(wx, wy, T_FLOOR);
+    x.vx = x.vy = 0; x.stagger = 0;
+    p.shoveCd = 0;
+    p.doShove(g);
+
+    return {
+      blocked: blocked.vx === 0 && blocked.stagger === 0,
+      clear: x.vx > 300,
+    };
+  }
+
+  /** Rippers swing wide to a flank when another xeno pins the marine. */
+  function flankTest() {
+    const g = solo(0);
+    const p = g.player;
+    p.aim = 0;
+    p.vx = 0; p.vy = 0;
+
+    const front = g.spawnXeno('gaunt', p.x + 110, p.y, false);
+    front.birth = 0;
+    front.state = 'hunt';
+    front.target.x = p.x; front.target.y = p.y;
+    front.update = function () {};
+
+    const r = g.spawnXeno('ripper', p.x + 58, p.y + 4, false);
+    r.birth = 0;
+    r.state = 'hunt';
+    r.target.x = p.x; r.target.y = p.y;
+    r.facing = 0;
+    r.stepPhase = 0;
+
+    const startY = r.y;
+    for (let i = 0; i < 30; i++) r.update(1 / 60, g);
+    const side = r.flankSide;
+    const locked = r.flankLocked;
+    const movedSide = r.y - startY;
+
+    // With the marine moving, the ripper re-reads the nearest flank.
+    p.vy = 80;
+    for (let i = 0; i < 3; i++) r.update(1 / 60, g);
+
+    // With no other xeno in front, it charges straight instead.
+    g.xenos.length = 0;
+    p.vy = 0;
+    const lone = g.spawnXeno('ripper', p.x + 58, p.y + 4, false);
+    lone.birth = 0;
+    lone.state = 'hunt';
+    lone.facing = 0;
+    lone.update(1 / 60, g);
+
+    return {
+      threat: front.state === 'hunt',
+      side,
+      locked,
+      movedSide: +movedSide.toFixed(1),
+      reachedSide: movedSide > 10,
+      readjusted: r.flankLocked === false,
+      loneStraight: lone.flankSide === 0 && !lone.flankLocked,
+    };
+  }
+
+  /** Spines chip half a plate; the marine starts with two. */
+  function armourTest() {
+    const g = window.GAME;
+    g.startLevel(0);
+    const p = g.player;
+    const start = p.armor;
+    const seq = [];
+    for (let i = 0; i < 4; i++) { p.invuln = 0; p.hit(g, 0.5); seq.push(p.armor); }
+    const aliveAtZero = !p.dead && p.armor === 0;
+    p.invuln = 0; p.hit(g, 0.5);
+    return { start, seq, aliveAtZero, diedOnNext: p.dead };
+  }
+
+  /** Chainsword dash: shove what is ahead, cut what flanks the line. */
+  function dashStrikeTest() {
+    const g = solo(0);
+    const p = g.player;
+    p.weapon = 'sword';
+    p.dashDir = 0;
+    p.dashHits = new Set();
+
+    const front = g.spawnXeno('gaunt', p.x + 30, p.y, false);
+    const side = g.spawnXeno('warrior', p.x, p.y + 30, false);
+    p.dashStrike(g);
+
+    const out = {
+      frontPushed: !!front && front.vx > 200,
+      frontUnhurt: !!front && front.hp === front.def.hp && !front.dead,
+      sideCut: !!side && side.hp === side.def.hp - 1,
+      sideAlive: !!side && !side.dead,
+    };
+
+    // No chainsword, no strike.
+    g.xenos.length = 0;
+    p.weapon = 'bolter';
+    p.dashHits = new Set();
+    const idle = g.spawnXeno('gaunt', p.x + 30, p.y, false);
+    const vx = idle.vx, hp = idle.hp;
+    p.dashStrike(g);
+    out.unarmedIgnored = idle.vx === vx && idle.hp === hp && !idle.dead;
+    return out;
+  }
+
+  /** The final deck ends on the hive tyrant's death, chimneys or not. */
+  function finalBossTest() {
+    const g = window.GAME;
+    g.startLevel(4);
+    const boss = g.xenos.find((x) => x.def.boss);
+    const nests = g.nests.filter((n) => !n.dead).length;
+    if (boss) boss.hit(999, 1, 0, g);
+    let cleared = false, purged = false;
+    for (let f = 0; f < 300; f++) {
+      g.step(1 / 60);
+      if (g.purgeTimer > 0) purged = true;
+      if (g.state === 'clear') { cleared = true; break; }
+    }
+    return {
+      hadBoss: !!boss,
+      nestsStanding: nests,
+      bossGone: !g.bossAlive(),
+      purged,
+      cleared,
+      nestsAfter: g.nests.filter((n) => !n.dead).length,
+    };
+  }
+
+  /** Deck 4 hands you the melta at the door and a canister at the midpoint. */
+  function loadoutTest() {
+    const g = window.GAME;
+    g.startLevel(3);
+    const p = g.player;
+    const L = g.level;
+    const kinds = L.pickups.map((k) => k.kind);
+
+    // A canister picked up before the gun must not be thrown away.
+    p.owned.melta = false;
+    p.meltaMag = 0;
+    p.meltaReserve = 0;
+    p.collect(new Pickup('meltaAmmo', p.x, p.y), g);
+    const banked = p.meltaReserve === 3;
+    p.collect(new Pickup('melta', p.x, p.y), g);
+    const kept = p.owned.melta && p.meltaReserve === 3 + PLAYER.meltaReserveStart;
+
+    const gun = L.pickups.find((k) => k.kind === 'melta');
+    const can = L.pickups.find((k) => k.kind === 'meltaAmmo');
+    return {
+      xenos: L.spawns.length,
+      carnifex: L.spawns.filter((k) => k.type === 'carnifex').length,
+      nests: L.nests.length,
+      meltaAtDoor: !!gun && (gun.y / TILE | 0) === 5,
+      canisterMid: !!can && (can.y / TILE | 0) === 19,
+      bolterMoved: !!L.pickups.find((k) => k.kind === 'bolter' && (k.y / TILE | 0) === 13),
+      banked, kept,
+    };
+  }
+
+  /** The dash's opening shoulder-check: radial shove, stun, no damage. */
+  function dashBurstTest() {
+    const g = solo(0);
+    const p = g.player;
+    p.weapon = 'sword';
+    p.dashDir = 0;
+    p.dashHits = new Set();
+
+    const front = g.spawnXeno('gaunt', p.x + 30, p.y, false);
+    const behind = g.spawnXeno('gaunt', p.x - 30, p.y, false);
+    const side = g.spawnXeno('warrior', p.x, p.y + 34, false);
+    const far = g.spawnXeno('gaunt', p.x + 120, p.y, false);
+    [front, behind, side, far].forEach((x) => { if (x) x.birth = 0; });
+
+    p.dashBurst(g);
+
+    return {
+      frontBack: !!front && front.vx > 300,
+      behindBack: !!behind && behind.vx < -300,
+      sideOut: !!side && side.vy > 80,
+      stunned: !!front && front.stagger >= PLAYER.shoveStun - 0.001,
+      farUntouched: !!far && far.vx === 0 && far.stagger === 0,
+      noDamage: !!front && front.hp === front.def.hp && !front.dead,
+    };
+  }
+
+  /** The chainsword pickup upgrades the dash burst to a radial cut. */
+  function dashSpinTest() {
+    const g = solo(0);
+    const p = g.player;
+    p.weapon = 'sword';
+    p.dashDir = 0;
+    p.dashHits = new Set();
+    p.dashSpin = true;
+
+    const front = g.spawnXeno('gaunt', p.x + 30, p.y, false);
+    const side = g.spawnXeno('warrior', p.x, p.y + 34, false);
+    const behind = g.spawnXeno('gaunt', p.x - 30, p.y, false);
+    [front, side, behind].forEach((x) => { if (x) x.birth = 0; });
+
+    p.dashBurst(g);
+
+    return {
+      frontPushed: !!front && front.vx > 300,
+      frontUnhurt: !!front && front.hp === front.def.hp && !front.dead,
+      sideCut: !!side && side.hp === side.def.hp - PLAYER.swordDamage && !side.dead,
+      behindKilled: !!behind && behind.dead,
+      marked: !!front && p.dashHits.has(front) && !!side && p.dashHits.has(side),
+    };
+  }
+
+  /** The chainsword crate is the switch that turns on the spinning dash. */
+  function pickupSpinTest() {
+    const g = solo(0);
+    const p = g.player;
+    p.dashSpin = false;
+    p.owned.sword = false;
+    p.weapon = 'bolter';
+    p.collect(new Pickup('sword', p.x, p.y), g);
+    return { spin: p.dashSpin, owned: p.owned.sword, equipped: p.weapon === 'sword' };
+  }
+
+  /** Kills in reach stain the armour through four stages; flak scrubs it. */
+  function bloodTest() {
+    const g = solo(0);
+    const p = g.player;
+    p.cleanBlood();
+    const kill = (dx) => {
+      g.xenos.length = 0;
+      const x = g.spawnXeno('gaunt', p.x + dx, p.y, false);
+      if (!x) return;
+      x.birth = 0; x.scanned = true; x.state = 'idle';
+      x.hit(999, 1, 0, g, 'sword');
+    };
+
+    kill(130);                          // outside the spray reach
+    const farPoints = p.bloodPoints;
+    const stages = [];
+    let last = 0;
+    for (let i = 0; i < 18; i++) {
+      kill(24);
+      if (p.bloodStage !== last) {
+        last = p.bloodStage;
+        stages.push([last, p.bloodPoints]);
+      }
+    }
+
+    let drew = true;
+    try { g.renderer.drawPlayer(g); } catch (e) {
+      drew = false;
+      errors.push('blood draw threw: ' + e.message);
+    }
+
+    p.armor = 0;
+    p.collect(new Pickup('flak', p.x, p.y), g);
+    const cleaned = p.bloodPoints === 0 && p.bloodStage === 0;
+    const armourKept = p.armor === 1;
+
+    // A chimney blown apart beside the marine is worth four kills.
+    const n = new Nest(p.x + 20, p.y, 0);
+    const nestBefore = p.bloodPoints;
+    n.destroy(g);
+    const nestGain = p.bloodPoints - nestBefore;
+
+    return {
+      farPoints,
+      stages,
+      stageCount: stages.length,
+      drenched: last === 3,
+      cleaned,
+      armourKept,
+      nestGain,
+      drew,
+    };
+  }
+
+  /** Hormagaunt pounce: long tell, slower than the tyrant, one plate on contact. */
+  function pounceTest() {
+    const g = solo(0);
+    const p = g.player;
+    p.armor = 2;
+    p.invuln = 0;
+    const h = g.spawnXeno('hormagaunt', p.x + 120, p.y, false);
+    h.birth = 0;
+    h.state = 'hunt';
+    h.pounceCd = 0;
+    h.target.x = p.x;
+    h.target.y = p.y;
+    h.update(1 / 60, g);
+    const wind = h.pounceWind;
+
+    let air = false, speed = 0;
+    for (let i = 0; i < 60; i++) {
+      h.update(1 / 60, g);
+      if (h.pounceAir > 0 && Math.hypot(h.vx, h.vy) > 100) {
+        air = true;
+        speed = Math.hypot(h.vx, h.vy);
+        break;
+      }
+    }
+
+    // Force a contact frame: the pounce must remove one plate, not the marine.
+    const before = p.armor;
+    h.pounceWind = 0;
+    h.pounceAir = 0.3;
+    h.vx = h.vy = 0;
+    h.x = p.x + 3;
+    h.y = p.y;
+    p.invuln = 0;
+    h.update(1 / 60, g);
+
+    return {
+      wound: wind > 0,
+      windLonger: wind > XENO_TYPES.tyrant.pounce.wind,
+      air,
+      speed,
+      slower: speed > 0 && speed < XENO_TYPES.tyrant.pounce.speed,
+      onePlate: p.armor === before - 1,
+    };
+  }
+
+  /** Light xenos flung into a bulkhead burst flat against it. */
+  function wallSplatTest() {
+    const g = solo(0);
+    const p = g.player;
+    const gaunt = g.spawnXeno('gaunt', p.x, 44, false);
+    gaunt.birth = 0;
+    gaunt.stagger = 0.5;
+    gaunt.dashWall = PLAYER.dashWallTime;
+    gaunt.vy = -800;
+    const kills0 = g.kills;
+    gaunt.update(1 / 60, g);
+    const killsAfter = g.kills;
+
+    let painted = false;
+    if (g.fx.wdctx) {
+      const d = g.fx.wdctx.getImageData(p.x - 12, 16, 24, 24).data;
+      for (let i = 3; i < d.length; i += 4) if (d[i] > 12) painted = true;
+    }
+
+    // A warrior is too heavy to burst.
+    const g2 = solo(0);
+    const w = g2.spawnXeno('warrior', g2.player.x, 56, false);
+    w.birth = 0;
+    w.stagger = 0.5;
+    w.dashWall = PLAYER.dashWallTime;
+    w.vy = -800;
+    w.update(1 / 60, g2);
+
+    return {
+      gauntDead: gaunt.dead,
+      scored: killsAfter === kills0 + 1,
+      painted,
+      warriorAlive: !w.dead,
+    };
+  }
+
+  /** A fake standard-mapping pad, for driving PAD without hardware. */
+  function fakePad(axes, held) {
+    const buttons = [];
+    for (let i = 0; i < 17; i++) {
+      buttons.push({ pressed: !!(held && held[i]), value: held && held[i] ? 1 : 0 });
+    }
+    return { connected: true, id: 'Test Pad (STANDARD GAMEPAD)', index: 0, mapping: 'standard', axes: axes || [0, 0, 0, 0], buttons };
+  }
+
+  function usePad(pad) {
+    try { navigator.getGamepads = () => [pad]; }
+    catch (e) { Object.defineProperty(navigator, 'getGamepads', { value: () => [pad], configurable: true }); }
+  }
+
+  function resetPad() {
+    try { navigator.getGamepads = () => []; }
+    catch (e) { /* ignore */ }
+    PAD.mode = 'kb';
+    PAD.known = false;
+    PAD.pending = false;
+    PAD.firstPoll = true;
+    PAD.prevButtons = null;
+    PAD.layout = null;
+    PAD._layoutKey = '';
+    PAD.clearInput();
+  }
+
+  /** Boot detection, twin-stick fire, dash edge, pause and menu routing. */
+  function padTest() {
+    const g = window.GAME;
+
+    /* ---- a pad present at boot takes over without a press ---- */
+    resetPad();
+    const pad = fakePad([0, 0, 0, 0], {});
+    usePad(pad);
+    g.startLevel(0);
+    g.step(1 / 60);
+    const bootMode = PAD.mode;
+
+    /* ---- left stick moves, right stick aims but does not attack ---- */
+    pad.axes = [1, 0, 0, 1];
+    g.player.weapon = 'sword';
+    g.step(1 / 60);
+    const stickAim = Math.abs(PAD.input.aimAngle - Math.PI / 2) < 0.01;
+    const moving = PAD.input.moveX > 0.7;
+    const rightSilent = PAD.input.attack === false && g.player.swing === 0;
+
+    /* ---- RT (button 7) attacks ---- */
+    pad.buttons[7] = { pressed: true, value: 1 };
+    g.step(1 / 60);
+    const rtAttacking = PAD.input.attack === true;
+    const swinging = g.player.swing > 0;
+    pad.buttons[7] = { pressed: false, value: 0 };
+
+    /* ---- releasing the sticks and RT stops the swing input ---- */
+    pad.axes = [0, 0, 0, 0];
+    g.step(1 / 60);
+    const released = PAD.input.attack === false && PAD.input.moveX === 0;
+
+    /* ---- A is a dash edge, not a held state ---- */
+    g.player.dashCd = 0; g.player.dash = 0;
+    pad.buttons[0] = { pressed: true, value: 1 };
+    g.step(1 / 60);
+    const dashed = g.player.dash > 0 && PAD.input.dash === true;
+    g.step(1 / 60);
+    const oneShot = PAD.input.dash === false;
+    pad.buttons[0] = { pressed: false, value: 0 };
+
+    /* ---- START pauses; focus lands on Resume; B resumes ---- */
+    pad.buttons[9] = { pressed: true, value: 1 };
+    g.step(1 / 60);
+    pad.buttons[9] = { pressed: false, value: 0 };
+    g.step(1 / 60);
+    const pausedMenu = g.state === 'paused' && UI.isOpen();
+    const resumeFocused = !!(UI._padEl && UI._padEl.getAttribute('data-action') === 'resume');
+    UI.padBack();
+    const resumed = g.state === 'play' && !UI.isOpen();
+
+    resetPad();
+    return { bootMode, stickAim, moving, rightSilent, rtAttacking, swinging, released, dashed, oneShot, pausedMenu, resumeFocused, resumed };
+  }
+
+  /** A pad that appears after boot spends its first press on the handshake. */
+  function padLateTest() {
+    const g = window.GAME;
+    resetPad();
+    g.startLevel(0);
+    PAD.firstPoll = false;             // boot has already happened
+    PAD.known = false;
+    const pad = fakePad([0, 0, 0, 0], { 0: true });
+    usePad(pad);
+
+    g.step(1 / 60);
+    const wokeToPad = PAD.mode === 'pad';
+    const pressSpent = PAD.input.dash === false && g.player.dash === 0;
+
+    pad.buttons[0] = { pressed: false, value: 0 };
+    g.step(1 / 60);
+    pad.buttons[0] = { pressed: true, value: 1 };
+    g.step(1 / 60);
+    const thenActs = g.player.dash > 0;
+
+    resetPad();
+    return { wokeToPad, pressSpent, thenActs };
+  }
+
+  /** Pad auto-aim is much wider than mouse assist, and the melta picks lines. */
+  function padAimTest() {
+    const g = solo(0);
+    const p = g.player;
+    p.weapon = 'bolter';
+    p.owned.bolter = true;
+
+    const off = 0.42;                  // 24 degrees off the stick
+    const gaunt = g.spawnXeno('gaunt', p.x + Math.cos(off) * 150, p.y + Math.sin(off) * 150, false);
+    gaunt.birth = 0; gaunt.stagger = 99;
+
+    const weak = p.assistAim(g, 0, false);
+    const strong = p.assistAim(g, 0, true);
+    const snapped = Math.abs(U.angDiff(strong, off)) < 0.02;
+    const weakIgnores = Math.abs(weak) < 0.001;
+
+    /* melta prefers a line of three over a single target dead ahead */
+    const g2 = solo(0);
+    const p2 = g2.player;
+    p2.weapon = 'melta';
+    p2.owned.melta = true;
+    for (let i = 0; i < 3; i++) {
+      const x = g2.spawnXeno('gaunt', p2.x + Math.cos(0.35) * (90 + i * 40), p2.y + Math.sin(0.35) * (90 + i * 40), false);
+      x.birth = 0; x.stagger = 99;
+    }
+    const lone = g2.spawnXeno('gaunt', p2.x + 120, p2.y, false);
+    lone.birth = 0; lone.stagger = 99;
+    const melt = p2.assistMelta(g2, 0);
+    const linePicked = Math.abs(U.angDiff(melt, 0.35)) < 0.12;
+
+    resetPad();
+    return { snapped, weakIgnores, linePicked };
+  }
+
+  /** A pad can walk the whole menu chain: title → decks → briefing → deck. */
+  function padMenuTest() {
+    const g = window.GAME;
+    resetPad();
+    PAD.known = true;
+    UI.showTitle();
+    PAD.mode = 'kb';
+    PAD.setMode('pad');                 // the title must swap to pad bindings
+    const bindKeys = UI.el.body.querySelector('#bindKeys');
+    const padBindings = !!bindKeys && bindKeys.textContent.indexOf('RIGHT STICK') >= 0;
+    const padStatus = !!UI.el.body.querySelector('#padStatus') &&
+      UI.el.body.querySelector('#padStatus').textContent.indexOf('USB CONTROLLER') >= 0;
+    const titleFocus = !!(UI._padEl && UI._padEl.getAttribute('data-action') === 'levels');
+    UI.padConfirm();                   // Board the hulk
+    const onLevels = g.state === 'menu' && UI.el.body.querySelectorAll('.level').length > 0;
+    const cardFocused = !!(UI._padEl && UI._padEl.classList.contains('level'));
+    UI.padConfirm();                   // selected deck → briefing
+    const onBriefing = UI.el.actions.querySelector('[data-action="level"]') !== null;
+    const insertFocused = !!(UI._padEl && UI._padEl.getAttribute('data-action') === 'level');
+    UI.padConfirm();                   // Insert
+    const playing = g.state === 'play' && !UI.isOpen();
+
+    resetPad();
+    g.startLevel(0);
+    return { padBindings, padStatus, titleFocus, onLevels, cardFocused, onBriefing, insertFocused, playing };
+  }
+
+  /**
+   * Raw USB pads often keep the HID axes: left stick 0/1, triggers on 2/5,
+   * right stick on 3/4 and the D-pad on hat axes 9/10. Drive that layout
+   * through the real poll path: the right stick must turn the marine, the
+   * hat must move menu focus, and A must confirm.
+   */
+  function padRawTest() {
+    const g = window.GAME;
+    resetPad();
+    const pad = fakePad([0, 0, -1, 0, 0, -1, -1, -1, 0], {});
+    pad.id = 'Raw USB Pad';
+    pad.mapping = 'standard';   // lies: still exposes trigger/right-stick axes
+    usePad(pad);
+    PAD.firstPoll = false;
+    PAD.known = true;
+    PAD.mode = 'pad';
+    PAD.prevButtons = new Array(17).fill(false);
+    PAD.layout = null;
+    PAD._layoutKey = '';
+    g.startLevel(0);
+
+    /* right stick on axes 3/4 rotates the marine through a full circle */
+    const p = g.player;
+    p.weapon = 'sword';
+    let aimFollows = true;
+    for (const a of [0, Math.PI / 2, Math.PI, -Math.PI / 2]) {
+      pad.axes[3] = Math.cos(a);
+      pad.axes[4] = Math.sin(a);
+      g.step(1 / 60);
+      if (Math.abs(U.angDiff(p.aim, a)) > 0.02) aimFollows = false;
+    }
+    const rightSilent = PAD.input.attack === false;
+    const rightAxes = PAD.layout && PAD.layout.right.join(',');
+    pad.buttons[7] = { pressed: true, value: 1 };
+    g.step(1 / 60);
+    const rtAttack = PAD.input.attack === true;
+    pad.buttons[7] = { pressed: false, value: 0 };
+    g.step(1 / 60);
+
+    /* START pauses, raw D-pad buttons 0–3 move focus, A=15 resumes */
+    pad.axes[3] = 0; pad.axes[4] = 0;
+    pad.buttons[9] = { pressed: true, value: 1 };
+    g.step(1 / 60);
+    pad.buttons[9] = { pressed: false, value: 0 };
+    g.step(1 / 60);
+    const paused = g.state === 'paused' && UI.isOpen();
+
+    pad.buttons[1] = { pressed: true, value: 1 };
+    g.step(1 / 60);
+    pad.buttons[1] = { pressed: false, value: 0 };
+    g.step(1 / 60);
+    const dpadDown = !!(UI._padEl && UI._padEl.getAttribute('data-action') === 'restart');
+    pad.buttons[0] = { pressed: true, value: 1 };
+    g.step(1 / 60);
+    pad.buttons[0] = { pressed: false, value: 0 };
+    g.step(1 / 60);
+    const dpadUp = !!(UI._padEl && UI._padEl.getAttribute('data-action') === 'resume');
+
+    pad.buttons[15] = { pressed: true, value: 1 };
+    g.step(1 / 60);
+    pad.buttons[15] = { pressed: false, value: 0 };
+    g.step(1 / 60);
+    const aResumed = g.state === 'play' && !UI.isOpen();
+
+    /* A=15 walks title → roster → briefing → deck */
+    UI.showTitle();
+    g.step(1 / 60);
+    pad.buttons[15] = { pressed: true, value: 1 };
+    g.step(1 / 60);
+    pad.buttons[15] = { pressed: false, value: 0 };
+    g.step(1 / 60);
+    const aOpenedRoster = !!UI.el.body.querySelector('.level');
+    pad.buttons[15] = { pressed: true, value: 1 };
+    g.step(1 / 60);
+    pad.buttons[15] = { pressed: false, value: 0 };
+    g.step(1 / 60);
+    const aOpenedBriefing = !!UI.el.actions.querySelector('[data-action="level"]');
+    pad.buttons[15] = { pressed: true, value: 1 };
+    g.step(1 / 60);
+    pad.buttons[15] = { pressed: false, value: 0 };
+    g.step(1 / 60);
+    const aStartedDeck = g.state === 'play' && !UI.isOpen();
+
+    resetPad();
+    g.startLevel(0);
+    return {
+      rightAxes, aimFollows, rightSilent, rtAttack,
+      paused, dpadDown, dpadUp, aResumed,
+      aOpenedRoster, aOpenedBriefing, aStartedDeck,
+    };
+  }
+
+  /** Raw pads with a hat D-pad (axes 9/10) still navigate menus. */
+  function padHatTest() {
+    const g = window.GAME;
+    resetPad();
+    const pad = fakePad([0, 0, -1, 0, 0, -1, -1, -1, 0, 0, 0], {});
+    pad.id = 'Raw Hat Pad';
+    pad.mapping = '';
+    usePad(pad);
+    PAD.firstPoll = false;
+    PAD.known = true;
+    PAD.mode = 'pad';
+    PAD.prevButtons = new Array(17).fill(false);
+    PAD.layout = null;
+    PAD._layoutKey = '';
+    g.startLevel(0);
+
+    pad.buttons[9] = { pressed: true, value: 1 };
+    g.step(1 / 60);
+    pad.buttons[9] = { pressed: false, value: 0 };
+    g.step(1 / 60);
+
+    pad.axes[10] = 1;
+    g.step(1 / 60);
+    const down = !!(UI._padEl && UI._padEl.getAttribute('data-action') === 'restart');
+    pad.axes[10] = -1;
+    g.step(1 / 60);
+    const up = !!(UI._padEl && UI._padEl.getAttribute('data-action') === 'resume');
+    pad.axes[10] = 0;
+    g.step(1 / 60);
+
+    pad.buttons[15] = { pressed: true, value: 1 };
+    g.step(1 / 60);
+    pad.buttons[15] = { pressed: false, value: 0 };
+    g.step(1 / 60);
+    const confirmed = g.state === 'play' && !UI.isOpen();
+    const hat = PAD.layout && PAD.layout.hat ? PAD.layout.hat.join(',') : '';
+
+    resetPad();
+    g.startLevel(0);
+    return { hat, down, up, confirmed };
+  }
+
+  /** Calibration finds a right stick even on non-consecutive axes. */
+  function padCalibrateTest() {
+    const g = window.GAME;
+    resetPad();
+    const pad = fakePad([0, 0, 0, -1, 0, -1, 0, 0, 0], {});
+    pad.id = 'Odd Axes Pad';
+    pad.mapping = '';
+    usePad(pad);
+    PAD.layout = null;
+    PAD._layoutKey = '';
+    PAD.refreshLayout(pad);
+    PAD.startRightStickCalibration(pad);
+    for (let k = 0; k < 72; k++) {
+      const a = k / 72 * Math.PI * 2;
+      pad.axes[2] = Math.cos(a);
+      pad.axes[4] = Math.sin(a);
+      PAD.calibrationPoll(pad, [], []);
+    }
+    const best = PAD.calibration && PAD.calibration.best;
+    const detected = !!best && best[0] === 2 && best[1] === 4;
+    PAD.finishCalibration(best || [2, 4]);
+    const applied = PAD.layout && PAD.layout.right.join(',') === '2,4';
+    const saved = PAD.loadSavedRight(PAD.padKey(pad));
+    try { localStorage.removeItem('astartes-hulk-pad-right-v1:' + PAD.padKey(pad)); } catch (e) { /* ignore */ }
+
+    resetPad();
+    g.startLevel(0);
+    return { detected, applied, saved: saved ? saved.join(',') : '' };
+  }
+
+  /** A pad claiming standard mapping still gets the raw 3/4 right stick. */
+  function padRaw34Test() {
+    const g = window.GAME;
+    resetPad();
+    const pad = fakePad([0, 0, 0, 0, 0, 0, -1, -1, 0], {});
+    pad.id = 'Raw Swap Pad';
+    pad.mapping = 'standard';
+    usePad(pad);
+    PAD.firstPoll = false;
+    PAD.known = true;
+    PAD.mode = 'pad';
+    PAD.prevButtons = new Array(17).fill(false);
+    PAD.layout = null;
+    PAD._layoutKey = '';
+    g.startLevel(0);
+
+    const p = g.player;
+    p.weapon = 'sword';
+    g.step(1 / 60);
+    const initialAxes = PAD.layout && PAD.layout.right.join(',');
+    let aimFollows = true;
+    const seen = [];
+    for (const a of [0, Math.PI / 2, Math.PI, -Math.PI / 2]) {
+      pad.axes[3] = Math.cos(a);
+      pad.axes[4] = Math.sin(a);
+      g.step(1 / 60);
+      seen.push({ want: +a.toFixed(2), got: +p.aim.toFixed(2), axes: PAD.layout && PAD.layout.right.join(',') });
+      if (Math.abs(U.angDiff(p.aim, a)) > 0.02) aimFollows = false;
+    }
+    const fixedAxes = PAD.layout && PAD.layout.right.join(',');
+
+    resetPad();
+    g.startLevel(0);
+    return { initialAxes, aimFollows, fixedAxes, seen };
+  }
+
+  /**
+   * Heavy killers leave no body. A carnifex or the tyrant gibs the marine;
+   * a gaunt does not. The tyrant's own death throws limbs of its own.
+   */
+  function gibTest() {
+    const g = window.GAME;
+
+    g.startLevel(0);
+    let p = g.player;
+    p.armor = 0; p.invuln = 0;
+    p.hit(g, 1, new Xeno('carnifex', p.x + 40, p.y));
+    const byCarnifex = p.gibbed === true && p.dead;
+    const marineLimbs = g.fx.parts.filter((q) => q.life > 0 && q.kind === 6).length;
+    const marineHelmets = g.fx.parts.filter((q) => q.life > 0 && q.kind === 7).length;
+
+    g.startLevel(0);
+    p = g.player;
+    p.armor = 0; p.invuln = 0;
+    p.hit(g, 1, new Xeno('gaunt', p.x + 40, p.y));
+    const byGaunt = p.gibbed === false && p.dead;
+
+    const b = solo(4);
+    const tyrant = new Xeno('tyrant', b.player.x + 80, b.player.y);
+    b.xenos.push(tyrant);
+    tyrant.hit(999, 100, 0, b);
+    const tyrantLimbs = b.fx.parts.filter((q) => q.life > 0 && q.kind === 6).length;
+    const tyrantBlood = b.fx.parts.filter((q) => q.life > 0 && q.kind === 0).length;
+
+    const c = solo(0);
+    const car = new Xeno('carnifex', c.player.x + 80, c.player.y);
+    c.xenos.push(car);
+    car.hit(999, 100, 0, c);
+    const carnifexBlood = c.fx.parts.filter((q) => q.life > 0 && (q.kind === 0 || q.kind === 1)).length;
+
+    return {
+      byCarnifex, marineLimbs, marineHelmets, byGaunt,
+      tyrantDead: tyrant.dead,
+      tyrantLimbs, tyrantBlood,
+      carnifexBlood,
+    };
+  }
+
+  /** Chainsword leaves whole faded corpses; bolters leave parts; melta none. */
+  function remainsTest() {
+    const g = solo(0);
+    const a = g.spawnXeno('gaunt', g.player.x + 40, g.player.y, false);
+    a.birth = 0;
+    a.hit(99, 100, 0, g, 'sword');
+    const sword = {
+      dead: a.dead,
+      corpses: g.corpses.length,
+      parts: g.remains.length,
+      // No split data at all, so nothing can animate the body apart.
+      whole: !!(g.corpses[0] && g.corpses[0].cut === undefined &&
+                g.corpses[0].sep === undefined && g.corpses[0].fallRot === undefined),
+      faded: !!(g.corpses[0] && g.corpses[0].alpha < 0.56),
+    };
+
+    const b = g.spawnXeno('gaunt', g.player.x + 40, g.player.y + 20, false);
+    b.birth = 0;
+    b.hit(99, 100, 0, g, 'bolter');
+    const bolter = {
+      dead: b.dead,
+      parts: g.remains.length - sword.parts,
+      corpses: g.corpses.length,
+      faded: g.remains.every((p) => p.alpha < 0.7),
+    };
+
+    const c = g.spawnXeno('gaunt', g.player.x + 40, g.player.y - 20, false);
+    c.birth = 0;
+    const before = g.remains.length;
+    c.hit(99, 100, 0, g, 'melta');
+    const melta = {
+      dead: c.dead,
+      partsAdded: g.remains.length - before,
+      corpses: g.corpses.length,
+    };
+
+    const t = g.spawnXeno('tyrant', g.player.x + 120, g.player.y + 60, false);
+    t.birth = 0;
+    const bossBefore = g.corpses.length;
+    t.hit(999, 100, 0, g, 'sword');
+    const bossCorpse = t.dead && g.corpses.length === bossBefore + 1;
+
+    g.updateRemains(0.1);
+    const moved = g.remains.some((p) => p.t > 0);
+    let drew = false;
+    try {
+      g.renderer.drawCorpses(g);
+      g.renderer.drawRemains(g);
+      drew = true;
+    } catch (e) {
+      errors.push('remains draw threw: ' + e.message);
+    }
+    return { sword, bolter, melta, bossCorpse, moved, drew };
+  }
+
+  /** Body-leaving deaths spill roughly 20% less ichor than a plain kill. */
+  function bloodScaleTest() {
+    const plain = solo(0);
+    const a = plain.spawnXeno('gaunt', plain.player.x + 40, plain.player.y, false);
+    a.birth = 0;
+    a.hit(99, 100, 0, plain, 'other');
+    const normal = plain.fx.parts.filter((p) => p.life > 0 && (p.kind === 0 || p.kind === 1)).length;
+
+    const cut = solo(0);
+    const b = cut.spawnXeno('gaunt', cut.player.x + 40, cut.player.y, false);
+    b.birth = 0;
+    b.hit(99, 100, 0, cut, 'sword');
+    const reduced = cut.fx.parts.filter((p) => p.life > 0 && (p.kind === 0 || p.kind === 1)).length;
+
+    return { normal, reduced, ratio: +(reduced / normal).toFixed(3), less: reduced < normal };
+  }
+
+  /** A dash into a leaping hormagaunt wins the head-on collision. */
+  function chargeClashTest() {
+    const g = solo(0);
+    const p = g.player;
+    const x = g.spawnXeno('hormagaunt', p.x + 30, p.y, false);
+    x.birth = 0;
+    x.pounceAir = 1;
+    x.vx = -320; x.vy = 0;
+    p.dash = PLAYER.dashTime;
+    p.dashDir = 0;
+
+    // Not charging: the same roll should not trigger the special clash.
+    x.pounceAir = 0;
+    p.chargeClash(g);
+    const idleSafe = !x.dead;
+
+    // Charging, but away from the marine: still not a head-on clash.
+    x.pounceAir = 1;
+    x.vx = 320;
+    p.chargeClash(g);
+    const fleeingSafe = !x.dead;
+
+    // Committed toward each other: the red xeno bursts.
+    x.vx = -320;
+    p.chargeClash(g);
+    const burst = x.dead && g.corpses.length === 0;
+    const gibs = g.fx.parts.filter((q) => q.life > 0 && q.kind === 6).length;
+
+    // Without a dash, the pouncer is not overpowered.
+    const h = solo(0);
+    const y = h.spawnXeno('hormagaunt', h.player.x + 30, h.player.y, false);
+    y.birth = 0; y.pounceAir = 1; y.vx = -320;
+    h.player.dash = 0;
+    h.player.chargeClash(h);
+    const noDashSafe = !y.dead;
+
+    return { idleSafe, fleeingSafe, burst, gibs, noDashSafe };
+  }
+
+  /** A wounded spore chimney wakes only xenos with line of sight to the sound. */
+  function nestScreamTest() {
+    const g = solo(0);
+    const p = g.player;
+    const clear = new Xeno('gaunt', p.x + 80, p.y);
+    const soundOnly = new Xeno('gaunt', p.x + 250, p.y);
+    const blocked = new Xeno('gaunt', p.x + 170, p.y);
+    clear.birth = 0; soundOnly.birth = 0; blocked.birth = 0;
+    clear.state = 'idle'; soundOnly.state = 'idle'; blocked.state = 'idle';
+    g.xenos = [clear, soundOnly, blocked];
+
+    const realLos = Physics.los;
+    Physics.los = function (gg, x0, y0, x1, y1) {
+      // Pretend a bulkhead blocks the third xeno from both sound sources.
+      if (x1 === blocked.x && y1 === blocked.y) return false;
+      // The second xeno can hear the chimney but has no line to the marine.
+      if (x0 === p.x && y0 === p.y && x1 === soundOnly.x && y1 === soundOnly.y) return false;
+      return true;
+    };
+    let threw = '';
+    try {
+      g.nestScream({ x: p.x, y: p.y, r: 19 });
+    } catch (e) {
+      threw = e.message;
+    }
+    Physics.los = realLos;
+
+    return {
+      clearActivated: clear.state === 'hunt' && clear.mood === 1,
+      soundOnlyInvestigates: soundOnly.state === 'investigate' && soundOnly.mood === 1,
+      blockedSafe: blocked.state === 'idle' && blocked.mood === 0,
+      clearState: clear.state,
+      soundOnlyState: soundOnly.state,
+      blockedState: blocked.state,
+      threw,
+    };
+  }
+
+  /** Vents scale with the deck, avoid the insertion room, and spill a hunting brood. */
+  function ventTest() {
+    const counts = [];
+    let inStart = false, shortLane = false;
+    for (let li = 0; li < LEVELS.length; li++) {
+      const L = Levels.build(li);
+      counts.push(L.vents.length);
+      const open = (t) => t === T_FLOOR || t === T_GRATE || t === T_RUBBLE;
+      const stx = (L.playerStart.x / TILE) | 0, sty = (L.playerStart.y / TILE) | 0;
+      const seen = new Uint8Array(L.w * L.h);
+      const qx = [stx], qy = [sty];
+      seen[sty * L.w + stx] = 1;
+      const dirs = [[1, 0], [-1, 0], [0, 1], [0, -1]];
+      for (let head = 0; head < qx.length; head++) {
+        for (let k = 0; k < 4; k++) {
+          const nx = qx[head] + dirs[k][0], ny = qy[head] + dirs[k][1];
+          if (nx < 0 || ny < 0 || nx >= L.w || ny >= L.h) continue;
+          const ni = ny * L.w + nx;
+          if (seen[ni] || !open(L.tiles[ni])) continue;
+          seen[ni] = 1; qx.push(nx); qy.push(ny);
+        }
+      }
+      for (let i = 0; i < L.vents.length; i++) {
+        const v = L.vents[i];
+        if (seen[(v.ty + v.dy) * L.w + v.tx + v.dx]) inStart = true;
+        if (v.run < 5) shortLane = true;
+      }
+    }
+
+    const g = solo(0);
+    const v = g.vents[0];
+    const p = g.player;
+    g.xenos.length = 0;
+    g.projs.length = 0;
+    p.dead = false;
+    p.x = v.faceX + v.dx * 48;
+    p.y = v.faceY + v.dy * 48;
+    v.update(1 / 60, g);
+    const triggered = v.triggered;
+    const cover = v.cover;
+    const coverStart = cover ? { x: cover.x, y: cover.y } : null;
+
+    v.update(0.3, g);
+    const spawned = g.xenos.length;
+    const aggro = g.xenos.every((x) => x.state === 'hunt' && x.mood === 1 &&
+      x.target.x === p.x && x.target.y === p.y);
+    const kinds = [];
+    for (let i = 0; i < g.xenos.length; i++) {
+      if (kinds.indexOf(g.xenos[i].type) < 0) kinds.push(g.xenos[i].type);
+    }
+
+    const coverMoved = !!(cover && coverStart &&
+      Math.hypot(cover.x - coverStart.x, cover.y - coverStart.y) > 2);
+    for (let i = 0; i < 180; i++) v.update(1 / 60, g);
+    const coverRest = !!(cover && cover.rest);
+
+    let drew = true;
+    try {
+      g.renderer.drawVents(g);
+      g.renderer.drawVentCovers(g);
+    } catch (e) {
+      drew = false;
+      errors.push('vent draw threw: ' + e.message);
+    }
+
+    return {
+      counts,
+      countsOk: counts.every((n, i) => n === i + 1),
+      inStart, shortLane,
+      triggered, spawned,
+      inRange: spawned >= 3 && spawned <= 6,
+      aggro, kinds, cover: !!cover, coverMoved, coverRest, drew,
+    };
+  }
+
+  /** One vent in four racks a flak plate three tiles down its own lane. */
+  function ventDropTest() {
+    const runs = 400;
+    let drops = 0, ventSlots = 0, invalid = 0, overlap = 0;
+    for (let r = 0; r < runs; r++) {
+      for (let li = 0; li < LEVELS.length; li++) {
+        const L = Levels.build(li);
+        ventSlots += L.vents.length;
+        const open = (t) => t === T_FLOOR || t === T_GRATE || t === T_RUBBLE;
+        const seen = new Set();
+        for (let i = 0; i < L.pickups.length; i++) {
+          const pk = L.pickups[i];
+          if (pk.kind !== 'flak') continue;
+          const tx = (pk.x / TILE) | 0, ty = (pk.y / TILE) | 0;
+          const authored = (LEVELS[li].map[ty] || '')[tx] === 'F';
+          if (authored) continue;
+          drops++;
+          if (!L.vents.some((v) => v.tx + v.dx * 3 === tx && v.ty + v.dy * 3 === ty)) invalid++;
+          if (!open(L.tiles[ty * L.w + tx])) invalid++;
+          const key = ty * L.w + tx;
+          if (seen.has(key)) overlap++;
+          seen.add(key);
+        }
+      }
+    }
+    const rate = drops / Math.max(1, ventSlots);
+    return {
+      runs, drops, ventSlots,
+      rate: +rate.toFixed(3),
+      nearQuarter: rate > 0.19 && rate < 0.31,
+      invalid, overlap,
+    };
+  }
+
+  /** R reloads the firearm; E spends a slow-mo charge earned every 25,000. */
+  function reloadSlowmoTest() {
+    const g = window.GAME;
+    if (typeof PAD !== 'undefined') PAD.setMode('kb', true);
+    g.startLevel(0);
+    const p = g.player;
+    p.invuln = 999;
+    p.owned.bolter = true;
+    p.setWeapon('bolter');
+    p.mag = 2; p.reserve = 20; p.reload = 0;
+    const level = g.levelIndex;
+    g.mouseLeft = false; g.mouseRight = false;
+    g.keys = Object.create(null);
+    g.pressed = Object.create(null);
+    g.pressed.reload = true;
+    g.step(1 / 60);
+    const started = p.reload > 0 && p.reloadWeapon === 'bolter';
+    for (let i = 0; i < 70; i++) {
+      g.keys = Object.create(null);
+      g.pressed = Object.create(null);
+      p.invuln = 999;
+      g.step(1 / 60);
+    }
+    const topUp = p.mag === 8 && p.reserve === 14;
+    const noRestart = g.levelIndex === level && g.state === 'play';
+
+    // The charge is earned at the mark, and again at every further 25k.
+    g.score = 24999;
+    const justBelow = g.slowCharges();
+    g.score = 25000;
+    const atMark = g.slowCharges();
+    g.score = 50000;
+    const atTwo = g.slowCharges();
+
+    g.score = 25000;
+    g.slowUsed = 0;
+    g.slowmo = 0;
+    p.invuln = 999;
+    g.pressed = Object.create(null);
+    g.pressed.slowmo = true;
+    g.step(1 / 60);
+    const began = g.slowmo > 7.9 && g.fx.targetTimeScale === g.slowScale;
+    const spent = g.slowCharges() === 0;
+    for (let i = 0; i < 500; i++) {
+      g.keys = Object.create(null);
+      g.pressed = Object.create(null);
+      p.invuln = 999;
+      g.step(1 / 60);
+    }
+    const ended = g.slowmo === 0 && g.fx.targetTimeScale === 1;
+    g.pressed = Object.create(null);
+    g.pressed.slowmo = true;
+    g.step(1 / 60);
+    const noSecond = g.slowmo === 0 && g.slowCharges() === 0;
+
+    return {
+      keys: { R: KEYMAP.KeyR, E: KEYMAP.KeyE, X: KEYMAP.KeyX },
+      reload: { started, topUp, noRestart },
+      slowmo: { justBelow, atMark, atTwo, began, spent, ended, noSecond },
+    };
+  }
+
+  /** Deck 4 opens with the melta in the entry vault and a canister halfway. */
+  window.addEventListener('load', () => {
+    // Kill the game's own animation loop: under --virtual-time-budget it
+    // would rasterise thousands of software frames and mask everything else.
+    window.requestAnimationFrame = function () { return 0; };
+
+    setTimeout(async () => {
+      const t0 = performance.now();
+      let html = '<h1>SMOKE</h1>';
+      try {
+        const walk = walkabilityTest();
+        log.push({ walkability: walk.length ? walk : 'all spawns reachable' });
+        for (let i = 0; i < LEVELS.length; i++) levelTest(i);
+        log.push({ death: deathTest() });
+        log.push({ clear: clearTest() });
+        log.push({ nestPurge: nestPurgeTest() });
+        log.push({ ttk: [ttk('gaunt', 'sword'), ttk('hormagaunt', 'sword'), ttk('warrior', 'sword'),
+                         ttk('warrior', 'melta'), ttk('carnifex', 'sword'), ttk('carnifex', 'bolter'),
+                         ttk('tyrant', 'melta'), ttk('tyrant', 'sword')] });
+        log.push({ melta: meltaTest() });
+        log.push({ pierce: pierceTest() });
+        log.push({ boss: bossTest() });
+        log.push({ boltSplash: boltSplashTest() });
+        log.push({ door: doorTest() });
+        log.push({ doorPaint: doorPaintTest() });
+        log.push({ nestSpawn: nestSpawnTest() });
+        log.push({ contactDeath: contactDeathTest() });
+        log.push({ levelSelect: levelSelectTest() });
+        log.push({ revEdge: revEdgeTest() });
+        log.push({ fluid: fluidTest() });
+        log.push({ nestCap: nestCapTest() });
+        log.push({ autoAim: autoAimTest() });
+        log.push({ wall: wallTest() });
+        log.push({ swordChip: swordChipTest() });
+        log.push({ swordHitbox: swordHitboxTest() });
+        log.push({ stun: stunTest() });
+        log.push({ dashBoost: dashBoostTest() });
+        log.push({ shoveWall: shoveWallTest() });
+        log.push({ flank: flankTest() });
+        log.push({ armour: armourTest() });
+        log.push({ dashStrike: dashStrikeTest() });
+        log.push({ finalBoss: finalBossTest() });
+        log.push({ loadout: loadoutTest() });
+        log.push({ gib: gibTest() });
+        log.push({ remains: remainsTest() });
+        log.push({ bloodScale: bloodScaleTest() });
+        log.push({ chargeClash: chargeClashTest() });
+        log.push({ nestScream: nestScreamTest() });
+        log.push({ vent: ventTest() });
+        log.push({ ventDrop: ventDropTest() });
+        log.push({ dashBurst: dashBurstTest() });
+        log.push({ dashSpin: dashSpinTest() });
+        log.push({ pickupSpin: pickupSpinTest() });
+        log.push({ blood: bloodTest() });
+        log.push({ pounce: pounceTest() });
+        log.push({ wallSplat: wallSplatTest() });
+        log.push({ reloadSlowmo: reloadSlowmoTest() });
+        log.push({ pad: padTest() });
+        log.push({ padLate: padLateTest() });
+        log.push({ padAim: padAimTest() });
+        log.push({ padMenu: padMenuTest() });
+        log.push({ padRaw: padRawTest() });
+        log.push({ padHat: padHatTest() });
+        log.push({ padCalibrate: padCalibrateTest() });
+        log.push({ padRaw34: padRaw34Test() });
+        log.push({ audio: await audioTest() });
+      } catch (e) {
+        errors.push('harness threw: ' + e.message + '\n' + e.stack);
+      }
+      log.push({ ms: Math.round(performance.now() - t0) });
+
+      html += '<pre style="font-size:11px;line-height:1.4">' +
+        log.map((l) => JSON.stringify(l)).join('\n') + '</pre>';
+      html += '<pre style="color:#ff5a4d">ERRORS (' + errors.length + '):\n' + errors.join('\n') + '</pre>';
+      report(html);
+
+      const data = document.createElement('script');
+      data.id = 'smoke-data';
+      data.type = 'application/json';
+      data.textContent = JSON.stringify({ errors, log });
+      document.body.appendChild(data);
+      document.title = errors.length ? 'SMOKE FAIL ' + errors.length : 'SMOKE OK';
+      const m = document.createElement('div');
+      m.id = 'smoke-result';
+      m.textContent = (errors.length ? 'FAIL:' + errors.length : 'PASS') + ' | ' +
+        log.map((l) => l.level ? `L${l.level}:k${l.after.kills}/n${l.after.nests}/${l.after.state}` : '').filter(Boolean).join(' ');
+      document.body.appendChild(m);
+    }, 0);
+  });
+})();
+</script>
+</body>
+</html>

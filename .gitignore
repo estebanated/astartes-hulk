@@ -1,0 +1,5 @@
+.DS_Store
+tools/__pycache__/
+tools/.audio-cache/
+.danktide-revert/
+.hud-revert/

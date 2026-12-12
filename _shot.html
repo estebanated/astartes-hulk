@@ -1,0 +1,284 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>menu shots</title>
+<link rel="stylesheet" href="css/style.css">
+<style>
+  /* Still-capture only: settle every animation on its end frame so a
+     screenshot shows the finished menu, not the first paint. */
+  *, *::before, *::after {
+    animation-duration: 0s !important;
+    animation-delay: 0s !important;
+    animation-iteration-count: 1 !important;
+    animation-fill-mode: both !important;
+    transition-duration: 0s !important;
+  }
+</style>
+</head>
+<body>
+<div id="stage">
+  <canvas id="game" width="1280" height="720"></canvas>
+  <div id="scanlines"></div><div id="vignette"></div><div id="damage"></div>
+  <div id="overlay" class="overlay hidden">
+    <div class="panel">
+      <div id="ovKicker" class="kicker"></div>
+      <h1 id="ovTitle"></h1>
+      <div id="ovSub" class="sub"></div>
+      <div id="ovBody" class="body"></div>
+      <div id="ovActions" class="actions"></div>
+      <div id="ovHint" class="hint"></div>
+    </div>
+  </div>
+  <div id="toast" class="toast"></div>
+</div>
+
+<script>window.__shotErr=function(m){try{var p=document.createElement("pre");p.id="err";p.textContent=String(m);document.body.appendChild(p);}catch(e){}};window.addEventListener("error",function(e){window.__shotErr(e.message+" @"+e.lineno+":"+e.colno);});</script>
+<script src="js/utils.js"></script>
+<script src="js/audio-assets.js"></script>
+<script src="js/audio.js"></script>
+<script src="js/levels.js"></script>
+<script src="js/entities.js"></script>
+<script src="js/player.js"></script>
+<script src="js/render.js"></script>
+<script src="js/gamepad.js"></script>
+<script src="js/ui.js"></script>
+<script src="js/main.js"></script>
+
+<script>
+/* ==========================================================================
+   Screenshot harness. Boots the real game, then parks it on one menu screen
+   and kills the render loop so a headless screenshot is a clean still.
+
+   #screen=title|levels|briefing|pause|dead|clear   (&deck=N &saved=1)
+   ========================================================================== */
+(function () {
+  const g = window.GAME;
+  const q = {};
+  (location.hash || '').replace(/^#/, '').split('&').forEach((kv) => {
+    const i = kv.indexOf('=');
+    if (kv) q[i < 0 ? kv : kv.slice(0, i)] = i < 0 ? '1' : kv.slice(i + 1);
+  });
+
+  // controller-mode stills: #pad=1
+  if (q.pad) { PAD.mode = 'pad'; PAD.known = true; document.body.classList.add('pad-mode'); }
+
+  // a plausible late-campaign save so the roster shows its full range
+  if (q.saved) {
+    for (let i = 0; i < LEVELS.length; i++) {
+      UI.save.unlocked = i;
+      UI.save.best[i] = { score: 12000 - i * 430, time: 92 - i * 7, rank: 'MERITORIOUS' };
+      if (i < 3) UI.save.cleared[i] = true;
+    }
+  }
+
+  const screen = q.screen || 'title';
+  if (screen === 'levels') UI.showLevels();
+  else if (screen === 'briefing') UI.showBriefing(+(q.deck || 2));
+  else if (screen === 'pause') { g.buildLevel(2); g.setState('paused'); UI.showPause(); }
+  else if (screen === 'dead') {
+    g.buildLevel(3); g.kills = 47; g.score = 18340; g.bestCombo = 12; g.time = 63.4;
+    UI.showDead(g);
+  } else if (screen === 'clear') {
+    g.buildLevel(1); g.kills = 38; g.score = 21400; g.bestCombo = 15; g.time = 58.2; g.nestsDestroyed = 3;
+    UI.showClear(g, {
+      rank: 'EXEMPLARY', timeBonus: 4200, total: 25600, next: 3,
+      flavour: 'The chimneys are cold and the deck is quiet. Somewhere below, something is still moving.',
+    });
+  } else if (screen === 'play') {
+    g.startLevel(+(q.deck || 2));
+    g.player.owned.bolter = true;
+    g.player.owned.melta = true;
+    g.player.weapon = q.weapon || 'bolter';
+    g.player.armor = q.armour != null ? +q.armour : PLAYER.startArmor;
+    g.score = 18450;
+    g.combo = 5;
+    g.comboTimer = g.comboWindow * 0.55;
+    g.bestCombo = 5;
+    g.time = 41.2;
+
+    // a brood in view
+    const spots = [[150, -84], [214, 38], [-186, 118], [96, 196]];
+    for (let i = 0; i < spots.length; i++) {
+      const x = g.spawnXeno(i === 3 ? 'warrior' : 'gaunt',
+        g.player.x + spots[i][0], g.player.y + spots[i][1], false);
+      if (x) { x.birth = 0; x.state = 'hunt'; }
+    }
+
+    // a scabbed bulkhead and a burnt-out one, near enough to read
+    const w = g.w, ptx = (g.player.x / TILE) | 0, pty = (g.player.y / TILE) | 0;
+
+    if (q.lab) {
+      // controlled run: intact | chipped | chipped | rubble | rubble
+      const lx = Math.max(2, ptx - 9), ly = Math.max(2, pty + 2);
+      for (let i = -2; i < 24; i++) {
+        for (let j = -2; j < 8; j++) g.setTile(lx + i, ly + j, T_FLOOR);
+      }
+      for (let i = 0; i < 20; i++) {
+        g.setTile(lx + i, ly + 2, T_WALL);
+        g.setTile(lx + i, ly + 3, T_WALL);
+      }
+      for (let i = 6; i < 12; i++) {
+        g.setTile(lx + i, ly + 2, T_WALL_D);
+        g.setTile(lx + i, ly + 3, T_WALL_D);
+      }
+      for (let i = 12; i < 18; i++) {
+        g.setTile(lx + i, ly + 2, T_RUBBLE);
+        g.setTile(lx + i, ly + 3, T_RUBBLE);
+      }
+      g.player.x = (lx + 9) * TILE + 16;
+      g.player.y = ly * TILE + 16;
+      g.renderer.camX = g.player.x;
+      g.renderer.camY = g.player.y;
+      g.xenos.length = 0;
+      g.projs.length = 0;
+    }
+
+    const walls = [];
+    for (let dy = -5; dy <= 5; dy++) {
+      for (let dx = -5; dx <= 5; dx++) {
+        const tx = ptx + dx, ty = pty + dy;
+        if (tx < 1 || ty < 1 || tx >= g.w - 1 || ty >= g.h - 1) continue;
+        if (g.tiles[ty * w + tx] !== T_WALL) continue;
+        const open = g.tiles[ty * w + tx + 1] === T_FLOOR ||
+                     g.tiles[ty * w + tx - 1] === T_FLOOR ||
+                     g.tiles[(ty + 1) * w + tx] === T_FLOOR ||
+                     g.tiles[(ty - 1) * w + tx] === T_FLOOR;
+        if (open) walls.push([tx, ty, dx * dx + dy * dy]);
+      }
+    }
+    walls.sort((a, b) => a[2] - b[2]);
+    if (!q.lab) {
+      if (walls[0]) g.damageTile(walls[0][0], walls[0][1], 1);
+      if (walls[1]) g.damageTile(walls[1][0], walls[1][1], 1);
+      if (walls[2]) g.destroyTile(walls[2][0], walls[2][1]);
+    }
+
+    // frame the wreckage for a close look
+    if (walls[2] && q.focus) {
+      const [tx, ty] = walls[2];
+      let ox = 0, oy = 0;
+      if (g.tiles[ty * w + tx + 1] === T_FLOOR) ox = 1;
+      else if (g.tiles[ty * w + tx - 1] === T_FLOOR) ox = -1;
+      else if (g.tiles[(ty + 1) * w + tx] === T_FLOOR) oy = 1;
+      else oy = -1;
+      g.player.x = tx * TILE + 16 + ox * 84;
+      g.player.y = ty * TILE + 16 + oy * 84;
+      g.renderer.camX = g.player.x;
+      g.renderer.camY = g.player.y;
+    }
+
+    if (g.renderer.mouse) { g.renderer.mouse.x = 772; g.renderer.mouse.y = 322; }
+
+    if (q.boss) {
+      const b = g.spawnXeno('tyrant', g.player.x + 150, g.player.y - 30, false);
+      if (b) { b.birth = 0; b.state = 'hunt'; b.hp = b.maxHp * 0.58; }
+    }
+
+    // death-effect stills (dev only): #tyrantgib=1 / #marinegib=1
+    if (q.tyrantgib) {
+      const b = g.spawnXeno('tyrant', g.player.x + 96, g.player.y - 8, false);
+      if (b) {
+        b.birth = 0;
+        b.hit(999, 200, 0, g);
+        for (let i = 0; i < 10; i++) g.fx.update(1 / 60, g);
+      }
+    }
+    if (q.marinegib) {
+      // park him mid-deck so the burst is not under the HUD
+      const mx = (g.w >> 1) * TILE + 16, my = (g.h >> 1) * TILE + 16;
+      if (!Physics.solidAt(g, mx, my)) { g.player.x = mx; g.player.y = my; }
+      g.renderer.camX = g.player.x; g.renderer.camY = g.player.y;
+      const c = g.spawnXeno('carnifex', g.player.x + 64, g.player.y, false);
+      if (c) {
+        c.birth = 0;
+        g.player.armor = 0; g.player.invuln = 0;
+        g.player.hit(g, 1, c);
+        for (let i = 0; i < 10; i++) g.fx.update(1 / 60, g);
+        if (q.gibdiag) {
+          const pre = document.createElement('pre');
+          pre.id = 'gibdiag';
+          pre.textContent = JSON.stringify({
+            dead: g.player.dead, gibbed: g.player.gibbed, state: g.state,
+            armor: g.player.armor,
+            limbs: g.fx.parts.filter((x) => x.life > 0 && x.kind === 6).length,
+            blood: g.fx.parts.filter((x) => x.life > 0 && x.kind === 0).length,
+            px: g.player.x, py: g.player.y,
+            cam: [g.renderer.camX, g.renderer.camY],
+          });
+          document.body.appendChild(pre);
+        }
+      }
+    }
+
+    // a wall splat still: #wallsplat=1 (dev only)
+    if (q.wallsplat) {
+      const px = 27 * TILE + 16, py = 17 * TILE + 16;
+      g.player.x = px; g.player.y = py;
+      g.renderer.camX = px; g.renderer.camY = py - 40;
+      const x = g.spawnXeno('gaunt', px, py - 22, false);
+      if (x) {
+        x.birth = 0;
+        x.stagger = 0.5;
+        x.dashWall = 1;
+        x.vy = -900;
+        for (let i = 0; i < 4; i++) x.update(1 / 60, g);
+        for (let i = 0; i < 75; i++) g.fx.update(1 / 60, g);
+      }
+    }
+
+    // park the marine beside the nearest melta cache
+    if (q.melta) {
+      const pk = g.pickups.find((k) => k.kind === 'melta');
+      if (pk) {
+        g.player.x = pk.x - 68;
+        g.player.y = pk.y;
+        g.renderer.camX = g.player.x;
+        g.renderer.camY = g.player.y;
+      }
+    }
+  } else UI.showTitle();
+
+  // stop the loop after the frame that is already queued
+  window.requestAnimationFrame = function () { return 0; };
+
+  if (q.diag) {
+    const r = document.getElementById('game').getBoundingClientRect();
+    const panel = document.querySelector('.overlay .panel');
+    const scroll = document.querySelector('.overlay .scroll');
+    const pr = panel ? panel.getBoundingClientRect() : null;
+    const p = document.createElement('pre');
+    p.id = 'geom';
+    p.textContent = JSON.stringify({
+      inner: [window.innerWidth, window.innerHeight], dpr: window.devicePixelRatio,
+      rect: [r.x, r.y, r.width, r.height],
+      panel: pr ? [pr.x, pr.y, pr.width, pr.height] : null,
+      scroll: scroll ? [scroll.clientHeight, scroll.scrollHeight] : null,
+    });
+    document.body.appendChild(p);
+  }
+
+  // a deterministic still for the play view
+  if (screen === 'play') g.renderer.frame(g, 1 / 60);
+
+  // magnification for inspecting fine chrome (#zoom=3 blows up the crest)
+  if (q.zoom) {
+    const crest = document.querySelector('.crest');
+    if (crest) {
+      const k = +q.zoom || 3;
+      const cb = crest.getBoundingClientRect();
+      crest.style.width = (cb.width * k) + 'px';
+      crest.style.height = (cb.height * k) + 'px';
+      crest.style.top = (-(17 * k)) + 'px';
+      const svg = crest.querySelector('svg');
+      if (svg) {
+        const sb = svg.getBoundingClientRect();
+        svg.style.width = (sb.width * k) + 'px';
+        svg.style.height = (sb.height * k) + 'px';
+      }
+    }
+  }
+})();
+</script>
+</body>
+</html>
