@@ -955,3 +955,290 @@ button.btn.ghost:hover {
   .boot-line { animation: none !important; clip-path: none !important; }
   .panel { opacity: 1; }
 }
+
+/* ======================================================================
+   CONTROLLER TESTER
+   ====================================================================== */
+
+.pad-tester {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.pad-main {
+  display: grid;
+  grid-template-columns: 1.18fr 1fr;
+  gap: 10px;
+  align-items: stretch;
+}
+@media (max-width: 780px) {
+  .pad-main { grid-template-columns: 1fr; }
+}
+
+.pad-conn {
+  padding: 6px 10px;
+  border: 1px solid rgba(168,129,60,0.30);
+  background: rgba(8,12,16,0.72);
+  font-size: 10px;
+  letter-spacing: 0.13em;
+  text-transform: uppercase;
+  color: #b7c2d2;
+}
+.pad-conn.on {
+  border-color: rgba(111,215,196,0.65);
+  color: #c6fff2;
+  background: rgba(12,34,32,0.72);
+}
+
+.pad-svg-wrap {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 6px;
+  border: 1px solid rgba(168,129,60,0.22);
+  background: radial-gradient(85% 95% at 50% 45%, rgba(26,38,44,0.45), rgba(5,7,10,0.9));
+}
+
+#padSvg {
+  width: 100%;
+  max-width: 440px;
+  height: auto;
+  display: block;
+}
+
+.pad-shell {
+  fill: #151c24;
+  stroke: #7b6636;
+  stroke-width: 2;
+}
+.pad-hub {
+  fill: #202935;
+  stroke: #49576a;
+  stroke-width: 1;
+}
+.pad-socket {
+  fill: #0b0f14;
+  stroke: #49576a;
+  stroke-width: 1.5;
+}
+.pad-dz {
+  fill: none;
+  stroke: rgba(111,215,196,0.25);
+  stroke-width: 1;
+  stroke-dasharray: 2 2;
+}
+.pad-cross {
+  stroke: rgba(166,178,196,0.22);
+  stroke-width: 1;
+}
+.pad-vec {
+  stroke: rgba(111,215,196,0.2);
+  stroke-width: 2.5;
+  stroke-linecap: round;
+}
+.pad-vec.active {
+  stroke: #6fd7c4;
+  filter: drop-shadow(0 0 5px rgba(111,215,196,0.85));
+}
+.pad-ctl {
+  fill: #212a36;
+  stroke: #5b697c;
+  stroke-width: 1.4;
+  transition: fill 60ms, stroke 60ms;
+}
+.pad-ctl.active {
+  fill: #f0a020;
+  stroke: #fff2cc;
+  filter: drop-shadow(0 0 8px rgba(240,160,32,0.85));
+}
+.pad-fill {
+  fill: rgba(240,160,32,0.85);
+  pointer-events: none;
+}
+.pad-stick circle {
+  fill: #263140;
+  stroke: #8c9aad;
+  stroke-width: 1.6;
+}
+.pad-stick.active circle {
+  fill: #d87a1c;
+  stroke: #fff2cc;
+}
+.pad-lbl {
+  fill: #e7decb;
+  font-family: var(--mono);
+  font-size: 9.5px;
+  font-weight: 700;
+  text-anchor: middle;
+  dominant-baseline: central;
+  pointer-events: none;
+}
+.pad-lbl.sm {
+  font-size: 7.5px;
+}
+.pad-idx {
+  fill: #9aa7b9;
+  font-size: 7.5px;
+  font-weight: 600;
+}
+.pad-ctl.active + .pad-lbl,
+.pad-ctl.active + .pad-fill + .pad-lbl,
+.pad-stick.active .pad-lbl {
+  fill: #120c04;
+}
+.pad-ctl.active + .pad-lbl .pad-idx,
+.pad-ctl.active + .pad-fill + .pad-lbl .pad-idx,
+.pad-stick.active .pad-idx {
+  fill: #241806;
+}
+.pad-read {
+  fill: #8ecdc1;
+  font-family: var(--mono);
+  font-size: 9px;
+  text-anchor: middle;
+  letter-spacing: 0.04em;
+}
+
+.pad-raw-grid {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.pad-raw-box {
+  border: 1px solid rgba(168,129,60,0.2);
+  background: rgba(6,9,13,0.75);
+  padding: 7px 9px;
+}
+.pad-raw-hdr {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  font-size: 9.5px;
+  letter-spacing: 0.16em;
+  color: var(--brass-hi);
+  margin-bottom: 6px;
+}
+.pad-raw-hdr b { color: var(--holo); }
+.pad-empty { font-size: 10.5px; color: #677487; }
+
+.pad-raw-btns {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+.pad-raw-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 5px;
+  font-size: 9.5px;
+  border: 1px solid rgba(120,136,158,0.28);
+  background: #111720;
+  color: #93a0b4;
+}
+.pad-raw-btn.seen {
+  border-color: rgba(111,215,196,0.45);
+  color: #c5e8e1;
+}
+.pad-raw-btn.active {
+  background: #f0a020;
+  border-color: #fff2cc;
+  color: #160e04;
+  font-weight: 700;
+}
+.pad-raw-btn b { font-size: 8.5px; opacity: 0.8; }
+
+.pad-raw-axes {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.pad-axis-row {
+  display: grid;
+  grid-template-columns: 26px 1fr 42px 72px;
+  align-items: center;
+  gap: 6px;
+  font-size: 9.5px;
+  color: #93a0b4;
+}
+.pad-axis-row.active { color: #ffe7b3; }
+.pad-axis-row.active .pad-ax-n { color: #f0a020; font-weight: 700; }
+.pad-axis-track {
+  position: relative;
+  height: 7px;
+  background: #141b24;
+  border: 1px solid rgba(120,136,158,0.28);
+}
+.pad-axis-track::before {
+  content: "";
+  position: absolute;
+  left: 50%; top: 0; bottom: 0;
+  width: 1px;
+  background: rgba(255,255,255,0.22);
+}
+.pad-axis-bar {
+  position: absolute;
+  top: 0; bottom: 0; left: 50%; width: 0;
+  background: #6fd7c4;
+}
+.pad-axis-row.active .pad-axis-bar { background: #f0a020; }
+.pad-ax-v { text-align: right; font-variant-numeric: tabular-nums; }
+.pad-ax-rng { text-align: right; color: #677487; font-size: 8.5px; }
+
+.overlay.pad-test-screen .actions { gap: 8px; margin-top: 12px; padding-top: 12px; }
+.overlay.pad-test-screen button.btn { padding: 9px 14px; font-size: 11px; letter-spacing: 0.14em; }
+
+.pad-cal-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 7px 11px;
+  border: 1px solid rgba(111,215,196,0.75);
+  background: linear-gradient(90deg, rgba(16,46,42,0.88), rgba(10,24,28,0.88));
+  font-size: 11px;
+}
+.pad-cal-banner.hidden, .pad-cal-arrow.hidden { display: none; }
+.pad-cal-step {
+  color: var(--brass-hi);
+  font-size: 10px;
+  letter-spacing: 0.18em;
+  white-space: nowrap;
+}
+.pad-cal-prompt {
+  color: #e4fff8;
+  letter-spacing: 0.12em;
+  text-align: center;
+  flex: 1 1 auto;
+}
+.pad-cal-msg {
+  color: #ffb870;
+  font-size: 10px;
+  letter-spacing: 0.14em;
+  white-space: nowrap;
+}
+
+.pad-ctl.cal-target,
+.pad-socket.cal-target,
+.pad-stick.cal-target circle {
+  stroke: #7bfce4;
+  stroke-width: 2.6;
+  fill: rgba(24,92,84,0.85);
+  animation: padCalPulse 720ms ease-in-out infinite alternate;
+}
+.pad-ctl.cal-done,
+.pad-socket.cal-done {
+  stroke: rgba(111,215,196,0.72);
+}
+.pad-cal-arrow {
+  fill: #7bfce4;
+  filter: drop-shadow(0 0 6px rgba(111,215,196,0.95));
+  pointer-events: none;
+  animation: padCalPulse 720ms ease-in-out infinite alternate;
+}
+@keyframes padCalPulse {
+  from { opacity: 0.65; }
+  to   { opacity: 1; filter: drop-shadow(0 0 10px rgba(111,215,196,0.95)); }
+}

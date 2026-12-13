@@ -29,6 +29,7 @@
 <script src="js/entities.js"></script>
 <script src="js/player.js"></script>
 <script src="js/render.js"></script>
+<script src="js/pad-mapping.js"></script>
 <script src="js/gamepad.js"></script>
 <script src="js/ui.js"></script>
 <script src="js/main.js"></script>
@@ -1365,6 +1366,7 @@
   function resetPad() {
     try { navigator.getGamepads = () => []; }
     catch (e) { /* ignore */ }
+    PAD.enabled = true;
     PAD.mode = 'kb';
     PAD.known = false;
     PAD.pending = false;
@@ -1372,6 +1374,9 @@
     PAD.prevButtons = null;
     PAD.layout = null;
     PAD._layoutKey = '';
+    PAD._restButtons = null;
+    PAD._prevMapped = null;
+    PAD._absorbNext = false;
     PAD.clearInput();
   }
 
@@ -1381,6 +1386,7 @@
 
     /* ---- a pad present at boot takes over without a press ---- */
     resetPad();
+    PAD.enabled = true;
     const pad = fakePad([0, 0, 0, 0], {});
     usePad(pad);
     g.startLevel(0);
@@ -1407,6 +1413,26 @@
     g.step(1 / 60);
     const released = PAD.input.attack === false && PAD.input.moveX === 0;
 
+    /* ---- RB (button 5) also attacks ---- */
+    g.player.swing = 0;
+    pad.buttons[5] = { pressed: true, value: 1 };
+    g.step(1 / 60);
+    const rbAttacking = PAD.input.attack === true && g.player.swing > 0;
+    pad.buttons[5] = { pressed: false, value: 0 };
+    g.step(1 / 60);
+
+    /* ---- LT (button 6) and LB (button 4) shove ---- */
+    pad.buttons[6] = { pressed: true, value: 1 };
+    g.step(1 / 60);
+    const ltShove = PAD.input.shove === true;
+    pad.buttons[6] = { pressed: false, value: 0 };
+    g.step(1 / 60);
+    pad.buttons[4] = { pressed: true, value: 1 };
+    g.step(1 / 60);
+    const lbShove = PAD.input.shove === true;
+    pad.buttons[4] = { pressed: false, value: 0 };
+    g.step(1 / 60);
+
     /* ---- A is a dash edge, not a held state ---- */
     g.player.dashCd = 0; g.player.dash = 0;
     pad.buttons[0] = { pressed: true, value: 1 };
@@ -1415,6 +1441,30 @@
     g.step(1 / 60);
     const oneShot = PAD.input.dash === false;
     pad.buttons[0] = { pressed: false, value: 0 };
+    g.step(1 / 60);
+
+    /* ---- Y activates Celeritas Reflex slow-mo ---- */
+    g.score = 25000; g.slowUsed = 0; g.slowmo = 0;
+    pad.buttons[3] = { pressed: true, value: 1 };
+    g.step(1 / 60);
+    const ySlowmo = g.slowmo > 0;
+    pad.buttons[3] = { pressed: false, value: 0 };
+    g.slowmo = 0;
+    g.step(1 / 60);
+
+    /* ---- B and D-pad Left/Right swap owned weapons ---- */
+    g.player.owned.sword = true; g.player.owned.bolter = true;
+    g.player.setWeapon('sword');
+    pad.buttons[1] = { pressed: true, value: 1 };
+    g.step(1 / 60);
+    const bSwap = g.player.weapon === 'bolter';
+    pad.buttons[1] = { pressed: false, value: 0 };
+    g.step(1 / 60);
+    pad.buttons[14] = { pressed: true, value: 1 };
+    g.step(1 / 60);
+    const dpadSwap = g.player.weapon === 'sword';
+    pad.buttons[14] = { pressed: false, value: 0 };
+    g.step(1 / 60);
 
     /* ---- START pauses; focus lands on Resume; B resumes ---- */
     pad.buttons[9] = { pressed: true, value: 1 };
@@ -1427,13 +1477,18 @@
     const resumed = g.state === 'play' && !UI.isOpen();
 
     resetPad();
-    return { bootMode, stickAim, moving, rightSilent, rtAttacking, swinging, released, dashed, oneShot, pausedMenu, resumeFocused, resumed };
+    return {
+      bootMode, stickAim, moving, rightSilent, rtAttacking, swinging, released,
+      rbAttacking, ltShove, lbShove, dashed, oneShot, ySlowmo, bSwap, dpadSwap,
+      pausedMenu, resumeFocused, resumed,
+    };
   }
 
   /** A pad that appears after boot spends its first press on the handshake. */
   function padLateTest() {
     const g = window.GAME;
     resetPad();
+    PAD.enabled = true;
     g.startLevel(0);
     PAD.firstPoll = false;             // boot has already happened
     PAD.known = false;
@@ -1492,12 +1547,17 @@
   function padMenuTest() {
     const g = window.GAME;
     resetPad();
+    PAD.enabled = true;
     PAD.known = true;
     UI.showTitle();
     PAD.mode = 'kb';
     PAD.setMode('pad');                 // the title must swap to pad bindings
     const bindKeys = UI.el.body.querySelector('#bindKeys');
-    const padBindings = !!bindKeys && bindKeys.textContent.indexOf('RIGHT STICK') >= 0;
+    const padBindings = !!bindKeys &&
+      bindKeys.textContent.indexOf('RIGHT STICK') >= 0 &&
+      bindKeys.textContent.indexOf('RT / RB') >= 0 &&
+      bindKeys.textContent.indexOf('LT / LB') >= 0 &&
+      bindKeys.textContent.indexOf('Y') >= 0;
     const padStatus = !!UI.el.body.querySelector('#padStatus') &&
       UI.el.body.querySelector('#padStatus').textContent.indexOf('USB CONTROLLER') >= 0;
     const titleFocus = !!(UI._padEl && UI._padEl.getAttribute('data-action') === 'levels');
@@ -1524,6 +1584,7 @@
   function padRawTest() {
     const g = window.GAME;
     resetPad();
+    PAD.enabled = true;
     const pad = fakePad([0, 0, -1, 0, 0, -1, -1, -1, 0], {});
     pad.id = 'Raw USB Pad';
     pad.mapping = 'standard';   // lies: still exposes trigger/right-stick axes
@@ -1611,6 +1672,7 @@
   function padHatTest() {
     const g = window.GAME;
     resetPad();
+    PAD.enabled = true;
     const pad = fakePad([0, 0, -1, 0, 0, -1, -1, -1, 0, 0, 0], {});
     pad.id = 'Raw Hat Pad';
     pad.mapping = '';
@@ -1683,6 +1745,7 @@
   function padRaw34Test() {
     const g = window.GAME;
     resetPad();
+    PAD.enabled = true;
     const pad = fakePad([0, 0, 0, 0, 0, 0, -1, -1, 0], {});
     pad.id = 'Raw Swap Pad';
     pad.mapping = 'standard';
@@ -1713,6 +1776,438 @@
     resetPad();
     g.startLevel(0);
     return { initialAxes, aimFollows, fixedAxes, seen };
+  }
+
+  /** Controller is enabled in gameplay, isolated while Controller Test is open, and highlights live. */
+  function padTesterScreenTest() {
+    const g = window.GAME;
+    resetPad();
+    PAD_MAP.resetToFile();
+    const defaultEnabled = PAD.enabled === true;
+    const loadedFromFile = PAD_MAP.source === 'file' && PAD_MAP.current &&
+      PAD_MAP.current.buttons.a && PAD_MAP.current.buttons.a.index === 0;
+
+    resetPad();
+    UI.showTitle();
+    const menuHasButton = !!UI.el.actions.querySelector('[data-action="pad-test"]');
+
+    UI.showPadTest('title');
+    const svg = UI.el.body.querySelector('#padSvg');
+    const opened = UI._padTestActive === true && !!svg;
+
+    const testPad = fakePad([0.8, -0.6, -0.5, 0.9], { 0: true, 5: true, 7: true, 9: true, 12: true });
+    usePad(testPad);
+    g.step(1 / 60);
+    const testerBlocksPadTakeover = UI._padTestActive === true && g.state === 'menu' &&
+      PAD.input.attack === false && !UI.el.actions.querySelector('[data-action="levels"]');
+    UI.stepPadTest();
+
+    const conn = UI.el.body.querySelector('#padTestConn');
+    const connected = !!(UI._padTestState && UI._padTestState.index === 0);
+    const connOn = !!(conn && conn.classList.contains('on'));
+
+    const hasAct = (key) => {
+      const el = svg && svg.querySelector('[data-pad-key="' + key + '"]');
+      return !!(el && el.classList.contains('active'));
+    };
+    const svgHighlights = hasAct('a') && hasAct('rb') && hasAct('rt') && hasAct('dpadUp') && !hasAct('b');
+
+    const puckL = svg && svg.querySelector('#padStickL');
+    const puckR = svg && svg.querySelector('#padStickR');
+    const vecL = svg && svg.querySelector('#padVecL');
+    const vecR = svg && svg.querySelector('#padVecR');
+    const sticksMoved = !!(puckL && puckL.getAttribute('transform') !== 'translate(160,130)' &&
+      puckR && puckR.getAttribute('transform') !== 'translate(368,202)' &&
+      vecL && vecL.classList.contains('active') &&
+      vecR && vecR.classList.contains('active'));
+
+    const btnWrap = UI.el.body.querySelector('#padRawBtns');
+    const axWrap = UI.el.body.querySelector('#padRawAxes');
+    const rawOn = (idx) => !!(btnWrap && btnWrap.children[idx] && btnWrap.children[idx].classList.contains('active'));
+    const rawPanels = rawOn(0) && rawOn(5) && rawOn(7) && rawOn(12) && !rawOn(1) &&
+      !!(axWrap && axWrap.children.length === 4);
+
+    UI.closePadTest();
+    const closedCleanly = UI._padTestActive === false && UI._padTestRaf === null &&
+      !!UI.el.body.querySelector('#bindKeys');
+
+    resetPad();
+    g.startLevel(0);
+    return {
+      defaultEnabled, loadedFromFile, testerBlocksPadTakeover, menuHasButton, opened,
+      connected: connected && connOn, svgHighlights, sticksMoved, rawPanels, closedCleanly,
+    };
+  }
+
+  /** Step-by-step controller calibration, scrambled/inverted mapping & persistence. */
+  function padCalibrationFlowTest() {
+    const g = window.GAME;
+    resetPad();
+    PAD_MAP.resetToFile();
+
+    const rest = [0, 0, -1, 0, 0, -1];
+    const buttons = [];
+    for (let i = 0; i < 16; i++) buttons.push({ pressed: false, value: 0 });
+    const rawPad = {
+      connected: true,
+      id: 'Scrambled Raw Pad',
+      index: 0,
+      mapping: '',
+      axes: rest.slice(),
+      buttons,
+    };
+    usePad(rawPad);
+
+    UI.showPadTest('title');
+    // Connect cleanly via idle axes first? Need a press or index=0: start at rest after connecting
+    rawPad.buttons[15] = { pressed: true, value: 1 };
+    UI.stepPadTest();
+    rawPad.buttons[15] = { pressed: false, value: 0 };
+    UI.stepPadTest();
+
+    UI.startPadCalibration();
+    const svg = UI.el.body.querySelector('#padSvg');
+    const aEl = svg && svg.querySelector('[data-pad-key="a"]');
+    const initialTarget = !!(UI._padCal && UI._padCal.step === 0 && aEl && aEl.classList.contains('cal-target'));
+
+    // Step 0 (A = B15): press & verify release guard prevents capturing Step 1 while still held
+    rawPad.buttons[15] = { pressed: true, value: 1 };
+    UI.stepPadTest();
+    UI.stepPadTest();
+    const holdGuarded = !!(UI._padCal && UI._padCal.step === 1);
+    rawPad.buttons[15] = { pressed: false, value: 0 };
+    UI.stepPadTest();
+
+    const setInput = (act) => {
+      for (let i = 0; i < 16; i++) rawPad.buttons[i] = { pressed: false, value: 0 };
+      rawPad.axes = rest.slice();
+      if (act.b !== undefined) rawPad.buttons[act.b] = { pressed: true, value: 1 };
+      if (act.a !== undefined) rawPad.axes[act.a] = act.v;
+    };
+
+    const actions = {
+      1: { b: 14 }, // b
+      2: { b: 13 }, // x
+      3: { b: 12 }, // y
+      4: { b: 8 },  // lb
+      5: { a: 2, v: 1 }, // lt analog trigger -1..+1
+      6: { b: 9 },  // rb (remapped off standard Start!)
+      7: { a: 5, v: 1 }, // rt analog trigger -1..+1
+      8: { a: 0, v: 1 }, // lsX right
+      9: { a: 1, v: -1 }, // lsY up
+      10: 'skip', // l3
+      11: { a: 3, v: -1 }, // rsX right inverted on axis 3!
+      12: { a: 4, v: 1 },  // rsY up inverted on axis 4!
+      13: 'skip', // r3
+      14: { b: 0 }, // dpadUp
+      15: { b: 1 }, // dpadDown
+      16: { b: 2 }, // dpadLeft
+      17: { b: 3 }, // dpadRight
+      18: 'skip', // back
+      19: 'skip', // start
+      20: 'skip', // home
+    };
+
+    for (let s = 1; s < UI.PAD_CAL_STEPS.length; s++) {
+      const act = actions[s];
+      if (act === 'skip') {
+        UI.skipPadCalStep();
+      } else {
+        setInput(act);
+        UI.stepPadTest();
+        setInput({});
+        UI.stepPadTest();
+      }
+    }
+
+    const finished = UI._padCal === null;
+    const cur = PAD_MAP.current;
+    const savedScrambled = !!(cur &&
+      cur.buttons.rb && cur.buttons.rb.type === 'button' && cur.buttons.rb.index === 9 &&
+      cur.buttons.lt && cur.buttons.lt.type === 'axis' && cur.buttons.lt.index === 2 && cur.buttons.lt.dir === 1 &&
+      cur.axes.rsX && cur.axes.rsX.axis === 3 && cur.axes.rsX.invert === true &&
+      cur.axes.rsY && cur.axes.rsY.axis === 4 && cur.axes.rsY.invert === true);
+
+    // Reload from localStorage
+    PAD_MAP.current = null;
+    const reloaded = PAD_MAP.load();
+    const persisted = PAD_MAP.source === 'localStorage' && reloaded && reloaded.buttons.rb && reloaded.buttons.rb.index === 9;
+
+    // Serialize/parse round-trip
+    const roundTrip = PAD_MAP.parseFileText(PAD_MAP.serializeFile(cur));
+    const fileRoundTrip = !!(roundTrip && roundTrip.buttons.rb && roundTrip.buttons.rb.index === 9 &&
+      roundTrip.axes.rsX && roundTrip.axes.rsX.invert === true);
+
+    // Live SVG reflects newly calibrated map!
+    rawPad.buttons[9] = { pressed: true, value: 1 };
+    rawPad.axes = [0, 0, 1, -1, 1, -1]; // LT=1, RS right/up inverted -> evalAxis=(+1, -1)
+    UI.stepPadTest();
+    const rbEl = svg && svg.querySelector('[data-pad-key="rb"]');
+    const fillLt = svg && svg.querySelector('#padFillLT');
+    const puckR = svg && svg.querySelector('#padStickR');
+    const rMatch = puckR && /translate\(([\d.-]+),([\d.-]+)\)/.exec(puckR.getAttribute('transform') || '');
+    const liveMapped = !!(rbEl && rbEl.classList.contains('active') &&
+      fillLt && fillLt.getAttribute('height') === '20' &&
+      rMatch && parseFloat(rMatch[1]) > 368 && parseFloat(rMatch[2]) < 202);
+
+    UI.closePadTest();
+    PAD_MAP.resetToFile();
+    resetPad();
+    g.startLevel(0);
+    return { initialTarget, holdGuarded, finished, savedScrambled, persisted, fileRoundTrip, liveMapped };
+  }
+
+  /** Midpoint-resting analog button (e.g. B7=0.5 rest, 0.0 UP, 1.0 DOWN) acts cleanly as a stick axis. */
+  function padButtonAxisStickTest() {
+    const g = window.GAME;
+    resetPad();
+    PAD_MAP.resetToFile();
+
+    const makeButtons = (b7Val, b7Pressed, extra) => {
+      const arr = [];
+      for (let i = 0; i < 16; i++) {
+        if (i === 7) arr.push({ pressed: b7Pressed, value: b7Val });
+        else arr.push({ pressed: !!(extra && extra[i]), value: extra && extra[i] ? 1 : 0 });
+      }
+      return arr;
+    };
+    const b7Pad = {
+      connected: true,
+      id: 'Midpoint B7 Raw Pad',
+      index: 0,
+      mapping: '',
+      axes: [0, 0, 0, 0],
+      buttons: makeButtons(0.5, true, {}),
+    };
+    usePad(b7Pad);
+
+    UI.showPadTest('title');
+    // At rest with B7={pressed:true, value:0.5}, it must NOT falsely connect or highlight B7.
+    UI.stepPadTest();
+    const restIgnoredOnConnect = !!(UI._padTestState && UI._padTestState.index === null);
+
+    // Connect using A (B0)
+    b7Pad.buttons = makeButtons(0.5, true, { 0: true });
+    UI.stepPadTest();
+    const b7ChipRest = UI.el.body.querySelector('#padRawBtns [data-rb="7"]');
+    const restChipNotLit = !!(UI._padTestState && UI._padTestState.index === 0 &&
+      b7ChipRest && !b7ChipRest.classList.contains('active'));
+
+    // Release A, start calibration -> waitRelease must NOT lock due to B7=0.5!
+    b7Pad.buttons = makeButtons(0.5, true, {});
+    UI.stepPadTest();
+    UI.startPadCalibration();
+    const calNotStuck = !!(UI._padCal && UI._padCal.waitRelease === false);
+
+    // Step 0 (A = B0): B7 sitting at 0.5 must NOT interfere with capturing A
+    b7Pad.buttons = makeButtons(0.5, true, { 0: true });
+    UI.stepPadTest();
+    const capturedA = !!(UI._padCal && UI._padCal.draft.buttons.a && UI._padCal.draft.buttons.a.index === 0);
+    b7Pad.buttons = makeButtons(0.5, true, {});
+    UI.stepPadTest();
+
+    // Skip to step 11 (rsX)
+    for (let s = 1; s < 11; s++) UI.skipPadCalStep();
+
+    // Push Right Stick RIGHT -> axes[2] = +1
+    b7Pad.axes = [0, 0, 1, 0];
+    UI.stepPadTest();
+    b7Pad.axes = [0, 0, 0, 0];
+    UI.stepPadTest();
+
+    // Push Right Stick UP -> B7 drops to {pressed:false, value:0}
+    b7Pad.buttons = makeButtons(0.0, false, {});
+    UI.stepPadTest();
+    const heldUntilReturn = !!(UI._padCal && UI._padCal.waitRelease === true);
+    b7Pad.buttons = makeButtons(0.5, true, {});
+    UI.stepPadTest();
+    const releasedCleanly = !!(UI._padCal && UI._padCal.waitRelease === false);
+
+    // Finish remaining steps by skipping
+    for (let s = 13; s < UI.PAD_CAL_STEPS.length; s++) UI.skipPadCalStep();
+
+    const cur = PAD_MAP.current;
+    const mappedB7 = !!(cur && cur.axes.rsX && cur.axes.rsX.axis === 2 &&
+      cur.axes.rsY && cur.axes.rsY.source === 'button' && cur.axes.rsY.index === 7 &&
+      Math.abs(cur.axes.rsY.rest - 0.5) < 0.01 && cur.axes.rsY.invert === false);
+
+    const puckR = UI.el.body.querySelector('#padStickR');
+    const readR = UI.el.body.querySelector('#padReadR');
+    const getPos = () => {
+      const m = puckR && /translate\(([\d.-]+),([\d.-]+)\)/.exec(puckR.getAttribute('transform') || '');
+      return m ? [parseFloat(m[1]), parseFloat(m[2])] : null;
+    };
+
+    // Rest -> center (368, 202)
+    b7Pad.axes = [0, 0, 0, 0];
+    b7Pad.buttons = makeButtons(0.5, true, {});
+    UI.stepPadTest();
+    const pMid = getPos();
+    const centerOk = !!(pMid && Math.abs(pMid[0] - 368) < 0.5 && Math.abs(pMid[1] - 202) < 0.5);
+
+    // UP -> B7=0.0 -> y moves up (< 202)
+    b7Pad.buttons = makeButtons(0.0, false, {});
+    UI.stepPadTest();
+    const pUp = getPos();
+    const upOk = !!(pUp && Math.abs(pUp[0] - 368) < 0.5 && pUp[1] < 185);
+
+    // DOWN -> B7=1.0 -> y moves down (> 202)
+    b7Pad.buttons = makeButtons(1.0, true, {});
+    UI.stepPadTest();
+    const pDown = getPos();
+    const downOk = !!(pDown && Math.abs(pDown[0] - 368) < 0.5 && pDown[1] > 219);
+
+    // Diagonal UP-RIGHT -> axes[2]=1, B7=0.0 -> x > 368 and y < 202, label shows A2/B7
+    b7Pad.axes = [0, 0, 1, 0];
+    b7Pad.buttons = makeButtons(0.0, false, {});
+    UI.stepPadTest();
+    const pDiag = getPos();
+    const diagOk = !!(pDiag && pDiag[0] > 380 && pDiag[1] < 190 &&
+      readR && readR.textContent.indexOf('A2/B7') >= 0);
+
+    const rt = PAD_MAP.parseFileText(PAD_MAP.serializeFile(cur));
+    const roundTripOk = !!(rt && rt.axes.rsY && rt.axes.rsY.source === 'button' && rt.axes.rsY.index === 7);
+
+    UI.closePadTest();
+    PAD_MAP.resetToFile();
+    resetPad();
+    g.startLevel(0);
+    return {
+      restIgnoredOnConnect, restChipNotLit, calNotStuck, capturedA,
+      heldUntilReturn, releasedCleanly, mappedB7,
+      centerOk, upOk, downOk, diagOk, roundTripOk,
+    };
+  }
+
+  /** Calibrated PAD_MAP with Firefox-Stadia quirks (B7=0.5 RS-Y, remapped RB/LT/Y/A/Start) drives gameplay cleanly. */
+  function padCustomMapGameplayTest() {
+    const g = window.GAME;
+    resetPad();
+    const map = PAD_MAP.clone(PAD_MAP.defaultMapping());
+    map.name = 'Firefox Stadia Calibrated';
+    map.buttons.a = { type: 'button', index: 15 };
+    map.buttons.b = { type: 'button', index: 14 };
+    map.buttons.x = { type: 'button', index: 13 };
+    map.buttons.y = { type: 'button', index: 12 };
+    map.buttons.lb = { type: 'button', index: 4 };
+    map.buttons.rb = { type: 'button', index: 9 };
+    map.buttons.lt = { type: 'axis', index: 3, rest: -1, dir: 1, threshold: 0.35 };
+    map.buttons.rt = { type: 'button', index: 6 };
+    map.buttons.start = { type: 'button', index: 8 };
+    map.buttons.dpadUp = { type: 'button', index: 0 };
+    map.buttons.dpadDown = { type: 'button', index: 1 };
+    map.buttons.dpadLeft = { type: 'button', index: 2 };
+    map.buttons.dpadRight = { type: 'button', index: 3 };
+    map.axes.lsX = { axis: 0, rest: 0, invert: false };
+    map.axes.lsY = { axis: 1, rest: 0, invert: false };
+    map.axes.rsX = { axis: 2, rest: 0, invert: false };
+    map.axes.rsY = { source: 'button', index: 7, rest: 0.5, invert: false };
+    PAD_MAP.save(map);
+
+    const makeButtons = (b7Val, b7Pressed, extra) => {
+      const arr = [];
+      for (let i = 0; i < 16; i++) {
+        if (i === 7) arr.push({ pressed: b7Pressed, value: b7Val });
+        else arr.push({ pressed: !!(extra && extra[i]), value: extra && extra[i] ? 1 : 0 });
+      }
+      return arr;
+    };
+    const stadia = {
+      connected: true,
+      id: '18d1-9400-Stadia Controller',
+      index: 0,
+      mapping: '',
+      axes: [0, 0, 0, -1],
+      buttons: makeButtons(0.5, true, {}),
+    };
+    usePad(stadia);
+    g.startLevel(0);
+    PAD.firstPoll = false;
+    PAD.known = true;
+    PAD.mode = 'kb';
+
+    // Resting with B7={pressed:true, value:0.5} & LT axis=-1 must NOT wake pad mode
+    g.step(1 / 60);
+    const restNoFalseWake = PAD.mode === 'kb';
+
+    // Wake with remapped A (B15), release, and let any dash finish
+    stadia.buttons = makeButtons(0.5, true, { 15: true });
+    g.step(1 / 60);
+    stadia.buttons = makeButtons(0.5, true, {});
+    for (let f = 0; f < 12; f++) g.step(1 / 60);
+    g.player.dash = 0; g.player.dashCd = 0; g.player.swing = 0;
+
+    // Full 360 aim using axes[2] (X) + B7 (Y: 0.0=UP, 1.0=DOWN)
+    const p = g.player;
+    p.weapon = 'sword';
+    let aim360 = true;
+    const probes = [
+      { ax2: 1, b7: 0.5, b7p: true, want: 0 },
+      { ax2: 0, b7: 1.0, b7p: true, want: Math.PI / 2 },
+      { ax2: -1, b7: 0.5, b7p: true, want: Math.PI },
+      { ax2: 0, b7: 0.0, b7p: false, want: -Math.PI / 2 },
+    ];
+    for (let i = 0; i < probes.length; i++) {
+      const pr = probes[i];
+      stadia.axes[2] = pr.ax2;
+      stadia.buttons = makeButtons(pr.b7, pr.b7p, {});
+      g.step(1 / 60);
+      if (Math.abs(U.angDiff(p.aim, pr.want)) > 0.03) aim360 = false;
+    }
+    stadia.axes[2] = 0;
+    stadia.buttons = makeButtons(0.5, true, {});
+    g.step(1 / 60);
+
+    // Remapped RB on B9 attacks and does NOT pause
+    stadia.buttons = makeButtons(0.5, true, { 9: true });
+    g.step(1 / 60);
+    const rbAttacksNoPause = PAD.input.attack === true && g.player.swing > 0 && g.state === 'play';
+    stadia.buttons = makeButtons(0.5, true, {});
+    g.step(1 / 60);
+
+    // Remapped LT on axis 3 (-1..+1) shoves
+    stadia.axes[3] = 1;
+    g.step(1 / 60);
+    const ltAxisShoves = PAD.input.shove === true;
+    stadia.axes[3] = -1;
+    g.step(1 / 60);
+
+    // Remapped Y (B12) activates slow-mo
+    g.score = 25000; g.slowUsed = 0; g.slowmo = 0;
+    stadia.buttons = makeButtons(0.5, true, { 12: true });
+    g.step(1 / 60);
+    const ySlowmo = g.slowmo > 0;
+    stadia.buttons = makeButtons(0.5, true, {});
+    g.slowmo = 0;
+    g.step(1 / 60);
+
+    // Remapped A (B15) dashes
+    p.dash = 0; p.dashCd = 0;
+    stadia.buttons = makeButtons(0.5, true, { 15: true });
+    g.step(1 / 60);
+    const aDashes = p.dash > 0;
+    stadia.buttons = makeButtons(0.5, true, {});
+    g.step(1 / 60);
+
+    // Remapped Start (B8) pauses, remapped B (B14) resumes
+    stadia.buttons = makeButtons(0.5, true, { 8: true });
+    g.step(1 / 60);
+    stadia.buttons = makeButtons(0.5, true, {});
+    g.step(1 / 60);
+    const pausedViaStart = g.state === 'paused' && UI.isOpen();
+    stadia.buttons = makeButtons(0.5, true, { 14: true });
+    g.step(1 / 60);
+    stadia.buttons = makeButtons(0.5, true, {});
+    g.step(1 / 60);
+    const startPausesAndBResumes = pausedViaStart && g.state === 'play' && !UI.isOpen();
+
+    PAD_MAP.resetToFile();
+    resetPad();
+    g.startLevel(0);
+    return {
+      restNoFalseWake, aim360, rbAttacksNoPause, ltAxisShoves,
+      ySlowmo, aDashes, startPausesAndBResumes,
+    };
   }
 
   /**
@@ -2843,8 +3338,9 @@
 
         const pad = padTest();
         check('pad', pad.bootMode === 'pad' && pad.stickAim && pad.moving && pad.rightSilent &&
-          pad.rtAttacking && pad.swinging && pad.released && pad.dashed && pad.oneShot &&
-          pad.pausedMenu && pad.resumeFocused && pad.resumed);
+          pad.rtAttacking && pad.swinging && pad.released && pad.rbAttacking &&
+          pad.ltShove && pad.lbShove && pad.dashed && pad.oneShot && pad.ySlowmo &&
+          pad.bSwap && pad.dpadSwap && pad.pausedMenu && pad.resumeFocused && pad.resumed);
         log.push({ pad });
 
         const padLate = padLateTest();
@@ -2877,6 +3373,32 @@
         const padRaw34 = padRaw34Test();
         check('padRaw34', padRaw34.aimFollows && padRaw34.fixedAxes === '3,4');
         log.push({ padRaw34 });
+
+        const padTester = padTesterScreenTest();
+        check('padTester', padTester.defaultEnabled && padTester.loadedFromFile &&
+          padTester.testerBlocksPadTakeover && padTester.menuHasButton && padTester.opened &&
+          padTester.connected && padTester.svgHighlights && padTester.sticksMoved &&
+          padTester.rawPanels && padTester.closedCleanly);
+        log.push({ padTester });
+
+        const padCalFlow = padCalibrationFlowTest();
+        check('padCalFlow', padCalFlow.initialTarget && padCalFlow.holdGuarded &&
+          padCalFlow.finished && padCalFlow.savedScrambled && padCalFlow.persisted &&
+          padCalFlow.fileRoundTrip && padCalFlow.liveMapped);
+        log.push({ padCalFlow });
+
+        const padBtnAxis = padButtonAxisStickTest();
+        check('padBtnAxis', padBtnAxis.restIgnoredOnConnect && padBtnAxis.restChipNotLit &&
+          padBtnAxis.calNotStuck && padBtnAxis.capturedA && padBtnAxis.heldUntilReturn &&
+          padBtnAxis.releasedCleanly && padBtnAxis.mappedB7 && padBtnAxis.centerOk &&
+          padBtnAxis.upOk && padBtnAxis.downOk && padBtnAxis.diagOk && padBtnAxis.roundTripOk);
+        log.push({ padBtnAxis });
+
+        const padCustomMap = padCustomMapGameplayTest();
+        check('padCustomMap', padCustomMap.restNoFalseWake && padCustomMap.aim360 &&
+          padCustomMap.rbAttacksNoPause && padCustomMap.ltAxisShoves && padCustomMap.ySlowmo &&
+          padCustomMap.aDashes && padCustomMap.startPausesAndBResumes);
+        log.push({ padCustomMap });
 
         log.push({ spriteBankAndRender: await spriteBankAndRenderTest() });
         log.push({ arenaSeal: arenaSealTest() });

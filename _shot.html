@@ -42,6 +42,7 @@
 <script src="js/entities.js"></script>
 <script src="js/player.js"></script>
 <script src="js/render.js"></script>
+<script src="js/pad-mapping.js"></script>
 <script src="js/gamepad.js"></script>
 <script src="js/ui.js"></script>
 <script src="js/main.js"></script>
@@ -76,7 +77,29 @@
   const screen = q.screen || 'title';
   if (screen === 'levels') UI.showLevels();
   else if (screen === 'briefing') UI.showBriefing(+(q.deck || 2));
-  else if (screen === 'pause') { g.buildLevel(2); g.setState('paused'); UI.showPause(); }
+  else if (screen === 'padtest') {
+    UI.showPadTest('title');
+    if (q.demo || q.cal) {
+      const buttons = [];
+      for (let i = 0; i < 17; i++) {
+        const held = q.demo && (i === 0 || i === 5 || i === 12);
+        buttons.push({ pressed: held, value: (q.demo && i === 7) ? 0.8 : (held ? 1 : 0) });
+      }
+      const demoPad = {
+        connected: true, id: 'Demo USB Gamepad (Standard)', index: 0, mapping: 'standard',
+        axes: q.cal ? [0, 0, 0, 0] : [0.82, -0.48, -0.68, 0.72], buttons,
+      };
+      try { navigator.getGamepads = () => [demoPad]; }
+      catch (e) { Object.defineProperty(navigator, 'getGamepads', { value: () => [demoPad], configurable: true }); }
+      if (q.cal) {
+        UI._padTestState.index = 0;
+        UI.startPadCalibration();
+        for (let k = 0; k < 12; k++) UI.skipPadCalStep(); // stop on STEP 13 (Push Right Stick UP)
+      } else {
+        UI.stepPadTest();
+      }
+    }
+  } else if (screen === 'pause') { g.buildLevel(2); g.setState('paused'); UI.showPause(); }
   else if (screen === 'dead') {
     g.buildLevel(3); g.kills = 47; g.score = 18340; g.bestCombo = 12; g.time = 63.4;
     UI.showDead(g);

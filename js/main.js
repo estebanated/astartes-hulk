@@ -780,7 +780,7 @@ class Game {
     const before = Math.floor(prevScore / this.slowInterval);
     const after = Math.floor(this.score / this.slowInterval);
     if (after > before) {
-      const key = (typeof PAD !== 'undefined' && PAD.mode === 'pad') ? 'B' : 'E';
+      const key = (typeof PAD !== 'undefined' && PAD.mode === 'pad') ? 'Y' : 'E';
       this.toast('CELERITAS REFLEX READY · ' + key);
       this.slowReadyPulse = this.slowReadyPulseMax;
       if (this.player) {
@@ -1144,7 +1144,8 @@ class Game {
 
       switch (a) {
         case 'pause':
-          if (this.state === 'play' || this.state === 'paused') this.togglePause();
+          if (UI._padTestActive && UI.secondary) UI.secondary();
+          else if (this.state === 'play' || this.state === 'paused') this.togglePause();
           else if (this.state === 'menu' && UI.secondary) UI.secondary();
           break;
         case 'mute': {

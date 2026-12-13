@@ -1,6 +1,6 @@
 'use strict';
 /* ==========================================================================
-   gamepad.js — USB game controllers, via the Gamepad API.
+   gamepad.js — USB game controllers, via the Gamepad API and PAD_MAP.
 
    Keyboard and mouse are the default. A pad that is already attached when the
    page boots takes over immediately. A pad that appears later has to be woken
@@ -8,11 +8,12 @@
    never fire a shot or confirm a menu item by accident.
 
    On the deck the left stick drives the marine and the right stick rotates the
-   aim; RT fires/swings and LT shoves. The menus use the d-pad or left stick, A
-   to confirm and B to back out. The right stick is matched to the pad's axes
-   automatically. Raw-HID pads that do not advertise the standard mapping are
-   laid out on the fly: right stick on axes 3/4 (or later pairs), D-pad on 0–3
-   or a hat at 9/10, and face buttons on 12–15 in Y/X/B/A order (bottom A = 15).
+   aim; RT or RB fires/swings, LT or LB shoves, A dashes, Y spends Celeritas
+   Reflex slow-mo, B or D-pad swaps weapons, X operates bulkhead doors, R3
+   reloads and Start pauses. The menus use the d-pad or left stick, A to
+   confirm and B to back out. Raw-HID pads that do not advertise the standard
+   mapping are laid out on the fly, and calibrated custom maps persisted via
+   PAD_MAP override raw/browser quirks (including button-backed stick axes).
    While the pad is in charge the guns get a much wider, full-strength aim
    assist — see Player.assistAim / Player.assistMelta.
    ========================================================================== */
@@ -23,6 +24,7 @@ const PAD = {
      0 A · 1 B · 2 X · 3 Y · 4 LB · 5 RB · 6 LT · 7 RT
      8 Back · 9 Start · 10 L3 · 11 R3 · 12 up · 13 down · 14 left · 15 right */
 
+  enabled: true,
   mode: 'kb',            // 'kb' | 'pad'
   connected: false,
   known: false,          // a pad has been seen at least once
@@ -45,6 +47,10 @@ const PAD = {
   _axisMin: null,        // observed range, used to find the right stick
   _axisMax: null,
   _triggerAxes: null,    // axes parked at -1 (analog triggers)
+  _restButtons: null,    // midpoint-resting button baselines (e.g. Stadia Firefox B7=0.5)
+  _prevDpadX: 0,         // D-pad horizontal edge state for weapon cycling
+  _prevMapped: null,     // previous semantic states when PAD_MAP custom map is active
+  _absorbNext: false,    // swallow held buttons on the first frame after Controller Test
   calibration: null,     // one-time right-stick calibration overlay
   _calEl: null,
   _calChecked: '',
@@ -65,6 +71,7 @@ const PAD = {
   },
 
   init(game) {
+    if (typeof PAD_MAP !== 'undefined') PAD_MAP.init();
     this.game = game;
     this.firstPoll = true;
     this.known = false;
@@ -72,6 +79,7 @@ const PAD = {
     if (typeof window === 'undefined') return;
 
     window.addEventListener('gamepadconnected', (e) => {
+      if (!this.enabled) return;
       if (this.known) return;
       this.known = true;
       this.id = e.gamepad.id;
@@ -100,6 +108,9 @@ const PAD = {
       this._axisMin = null;
       this._axisMax = null;
       this._triggerAxes = null;
+      this._restButtons = null;
+      this._prevMapped = null;
+      this._absorbNext = false;
       this._calChecked = '';
       if (this.calibration) {
         this.removeCalibrationUI();
@@ -344,8 +355,46 @@ const PAD = {
 
   /* ---------------------------------------------------------------- poll */
 
+  useCustomMap() {
+    return typeof PAD_MAP !== 'undefined' && !!PAD_MAP.current &&
+      (PAD_MAP.source === 'localStorage' || (PAD_MAP.current.savedAt || 0) > 0);
+  },
+
+  readMappedDown(gp) {
+    const out = {};
+    const btns = (typeof PAD_MAP !== 'undefined' && PAD_MAP.current && PAD_MAP.current.buttons) || {};
+    const keys = [
+      'a', 'b', 'x', 'y', 'lb', 'rb', 'lt', 'rt',
+      'back', 'start', 'l3', 'r3',
+      'dpadUp', 'dpadDown', 'dpadLeft', 'dpadRight',
+    ];
+    for (let i = 0; i < keys.length; i++) {
+      const k = keys[i];
+      out[k] = PAD_MAP.evalControl(gp, btns[k]).pressed;
+    }
+    return out;
+  },
+
+  readMappedSticks(gp) {
+    const ax = (typeof PAD_MAP !== 'undefined' && PAD_MAP.current && PAD_MAP.current.axes) || {};
+    return {
+      L: this.stickFromVals(PAD_MAP.evalAxis(gp, ax.lsX), PAD_MAP.evalAxis(gp, ax.lsY)),
+      R: this.stickFromVals(PAD_MAP.evalAxis(gp, ax.rsX), PAD_MAP.evalAxis(gp, ax.rsY)),
+    };
+  },
+
   poll(game, dt) {
     this._dt = dt || 1 / 60;
+    if (!this.enabled) {
+      if (this.mode === 'pad') this.setMode('kb', true);
+      this.clearInput();
+      return;
+    }
+    if (typeof UI !== 'undefined' && UI._padTestActive) {
+      this._absorbNext = true;
+      this.clearInput();
+      return;
+    }
     if (typeof navigator === 'undefined' || !navigator.getGamepads) return;
 
     let list;
@@ -368,12 +417,17 @@ const PAD = {
       this._axisMin = null;
       this._axisMax = null;
       this._triggerAxes = null;
+      this._restButtons = null;
+      this._prevMapped = null;
+      this._absorbNext = false;
       this.clearInput();
       return;
     }
 
     this.refreshLayout(gp);
+    const custom = this.useCustomMap();
     const buttons = this.readButtons(gp);
+    const mappedDown = custom ? this.readMappedDown(gp) : null;
 
     /* A pad present on the very first poll is already "there at the start":
        take it silently, without spending a press. */
@@ -382,7 +436,16 @@ const PAD = {
       this.known = true;
       this.id = gp.id;
       this.prevButtons = buttons;
+      this._prevMapped = mappedDown;
       this.setMode('pad', true);
+      return;
+    }
+
+    if (this._absorbNext) {
+      this._absorbNext = false;
+      this.prevButtons = buttons;
+      this._prevMapped = mappedDown;
+      this.clearInput();
       return;
     }
 
@@ -394,8 +457,12 @@ const PAD = {
 
     if (this.mode === 'kb') {
       // Only a button (or trigger) wakes the pad. Stick drift never does.
-      if (!buttons.some(Boolean)) {
+      const anyDown = custom
+        ? Object.keys(mappedDown).some((k) => mappedDown[k])
+        : buttons.some(Boolean);
+      if (!anyDown) {
         this.prevButtons = buttons;
+        this._prevMapped = mappedDown;
         this.clearInput();
         return;
       }
@@ -404,6 +471,7 @@ const PAD = {
       this.setMode('pad');
       if (handshake) {           // the connecting press is not an action
         this.prevButtons = buttons;
+        this._prevMapped = mappedDown;
         return;
       }
       // A known pad after a mouse interlude: let the same press act.
@@ -428,6 +496,25 @@ const PAD = {
     */
 
     const uiOpen = typeof UI !== 'undefined' && UI.isOpen && UI.isOpen();
+    if (custom) {
+      const mappedEdges = {};
+      const prevM = this._prevMapped || {};
+      const keys = Object.keys(mappedDown);
+      for (let i = 0; i < keys.length; i++) {
+        const k = keys[i];
+        mappedEdges[k] = !!(mappedDown[k] && !prevM[k]);
+      }
+      this._prevMapped = mappedDown;
+      const { L, R } = this.readMappedSticks(gp);
+      if (uiOpen || game.state === 'menu' || game.state === 'paused') {
+        this.menuMapped(game, mappedDown, mappedEdges, L);
+      } else {
+        this.playMapped(game, mappedDown, mappedEdges, L, R);
+      }
+      return;
+    }
+
+    this._prevMapped = null;
     if (uiOpen || game.state === 'menu' || game.state === 'paused') this.menu(game, edges, buttons);
     else this.play(game, buttons, edges);
   },
@@ -435,9 +522,15 @@ const PAD = {
   readButtons(gp) {
     const out = [];
     const n = gp.buttons ? gp.buttons.length : 0;
+    const mid = typeof PAD_MAP !== 'undefined';
     for (let i = 0; i < n; i++) {
       const b = gp.buttons[i];
-      out[i] = !!(b && (b.pressed || b.value > this.trigger));
+      const rest = this._restButtons ? this._restButtons[i] : 0;
+      if (mid && PAD_MAP.isMidRestButton(rest)) {
+        out[i] = PAD_MAP.isButtonActive(b, rest, 0.22);
+      } else {
+        out[i] = !!(b && (b.pressed || b.value > this.trigger));
+      }
     }
     return out;
   },
@@ -494,15 +587,15 @@ const PAD = {
     let dpad, face;
     if (standard) {
       dpad = { type: 'buttons', up: 12, down: 13, left: 14, right: 15 };
-      face = { confirm: 0, back: 1, interact: 2, switch: 3 };
+      face = { confirm: 0, back: 1, interact: 2, top: 3 };
     } else if (nButtons >= 16) {
       // Raw HID pads: directions on 0–3, face on 12–15. D-pad hat axes (if
       // any) are read in addition, because some pads expose both.
       dpad = { type: 'buttons', up: 0, down: 1, left: 2, right: 3 };
-      face = { confirm: 15, back: 14, interact: 13, switch: 12 };
+      face = { confirm: 15, back: 14, interact: 13, top: 12 };
     } else {
       dpad = { type: 'buttons', up: 12, down: 13, left: 14, right: 15 };
-      face = { confirm: 0, back: 1, interact: 2, switch: 3 };
+      face = { confirm: 0, back: 1, interact: 2, top: 3 };
     }
     const trigs = [];
     for (let i = 0; i < axes.length; i++) if (trigger(i)) trigs.push(i);
@@ -521,6 +614,7 @@ const PAD = {
     this._axisMax = axes.slice();
     this._triggerAxes = new Array(axes.length).fill(false);
     for (let i = 0; i < axes.length; i++) this._triggerAxes[i] = trigger(i);
+    this._restButtons = (typeof PAD_MAP !== 'undefined') ? PAD_MAP.snapshotRestButtons(gp) : null;
   },
 
   /** Every possible pair of non-left-stick axes, including non-consecutive
@@ -619,13 +713,17 @@ const PAD = {
   },
 
   /** Radial deadzone with the remaining travel rescaled to 0..1. */
-  stick(gp, ix, iy) {
-    const x = (gp.axes && gp.axes[ix]) || 0;
-    const y = (gp.axes && gp.axes[iy]) || 0;
+  stickFromVals(x, y) {
     const m = Math.hypot(x, y);
     if (m < this.deadzone) return { x: 0, y: 0, m: 0 };
     const k = Math.min(1, (m - this.deadzone) / (1 - this.deadzone)) / m;
     return { x: x * k, y: y * k, m };
+  },
+
+  stick(gp, ix, iy) {
+    const x = (gp.axes && gp.axes[ix]) || 0;
+    const y = (gp.axes && gp.axes[iy]) || 0;
+    return this.stickFromVals(x, y);
   },
 
   /** Analog trigger on an axis (raw pads often park triggers at -1). */
@@ -656,24 +754,50 @@ const PAD = {
     inp.aimAngle = this.aimAngle;
 
     const face = (this.layout && this.layout.face) ||
-      { confirm: 0, back: 1, interact: 2, switch: 3 };
+      { confirm: 0, back: 1, interact: 2, top: 3 };
 
-    // The right stick only aims. Fire/swing is the right trigger, and the
-    // left trigger shoves, just like the keyboard mouse buttons.
     const layout = this.layout || {};
-    inp.attack = !!buttons[7] || this.triggerDown(this.gp, layout.triggerR);
-    inp.shove = !!buttons[6] || this.triggerDown(this.gp, layout.triggerL);
+    inp.attack = !!buttons[7] || !!buttons[5] || this.triggerDown(this.gp, layout.triggerR);
+    inp.shove = !!buttons[6] || !!buttons[4] || this.triggerDown(this.gp, layout.triggerL);
 
     inp.dash = !!edges[face.confirm];
     inp.interact = !!edges[face.interact];
-    // R3 reloads; B spends a slow-mo charge. B is only "back" in menus.
     inp.reload = !!edges[11];
-    inp.slowmo = !!edges[face.back];
+    inp.slowmo = !!edges[face.top];
+
+    const dp = this.dpad(this.gp, buttons);
     inp.switchTo = null;
-    if (edges[face.switch] || edges[5]) inp.switchTo = this.cycle(game, 1);
-    else if (edges[4]) inp.switchTo = this.cycle(game, -1);
+    if (edges[face.back] || (dp.dx > 0 && this._prevDpadX <= 0)) inp.switchTo = this.cycle(game, 1);
+    else if (dp.dx < 0 && this._prevDpadX >= 0) inp.switchTo = this.cycle(game, -1);
+    this._prevDpadX = dp.dx;
 
     if (edges[9]) game.togglePause();
+  },
+
+  playMapped(game, down, edges, L, R) {
+    const inp = this.input;
+    inp.moveX = L.x;
+    inp.moveY = L.y;
+
+    if (R.m > 0.15) {
+      this.aimAngle = Math.atan2(R.y, R.x);
+      inp.aimMag = R.m;
+    } else {
+      inp.aimMag = 0;
+    }
+    inp.aimAngle = this.aimAngle;
+
+    inp.attack = !!(down.rt || down.rb);
+    inp.shove = !!(down.lt || down.lb);
+    inp.dash = !!edges.a;
+    inp.interact = !!edges.x;
+    inp.reload = !!edges.r3;
+    inp.slowmo = !!edges.y;
+    inp.switchTo = null;
+    if (edges.b || edges.dpadRight) inp.switchTo = this.cycle(game, 1);
+    else if (edges.dpadLeft) inp.switchTo = this.cycle(game, -1);
+
+    if (edges.start) game.togglePause();
   },
 
   cycle(game, dir) {
@@ -687,20 +811,7 @@ const PAD = {
 
   /* ---------------------------------------------------------------- menu */
 
-  menu(game, edges, buttons) {
-    this.clearInput(true);           // menus never drive the marine
-
-    let dx = 0, dy = 0;
-    const dp = this.dpad(this.gp, buttons);
-    dx = dp.dx; dy = dp.dy;
-    if (!dx && !dy) {
-      const L = this.stick(this.gp, 0, 1);
-      if (Math.abs(L.x) > this.menuDeadzone || Math.abs(L.y) > this.menuDeadzone) {
-        if (Math.abs(L.x) >= Math.abs(L.y)) dx = L.x > 0 ? 1 : -1;
-        else dy = L.y > 0 ? 1 : -1;
-      }
-    }
-
+  applyMenuStep(dx, dy) {
     if (dx || dy) {
       const dir = dx + ',' + dy;
       if (dir !== this._menuDir) {
@@ -718,12 +829,51 @@ const PAD = {
       this._menuDir = '';
       this._menuTimer = 0;
     }
+  },
+
+  menu(game, edges, buttons) {
+    this.clearInput(true);           // menus never drive the marine
+
+    let dx = 0, dy = 0;
+    const dp = this.dpad(this.gp, buttons);
+    dx = dp.dx; dy = dp.dy;
+    if (!dx && !dy) {
+      const L = this.stick(this.gp, 0, 1);
+      if (Math.abs(L.x) > this.menuDeadzone || Math.abs(L.y) > this.menuDeadzone) {
+        if (Math.abs(L.x) >= Math.abs(L.y)) dx = L.x > 0 ? 1 : -1;
+        else dy = L.y > 0 ? 1 : -1;
+      }
+    }
+
+    this.applyMenuStep(dx, dy);
 
     const face = (this.layout && this.layout.face) ||
-      { confirm: 0, back: 1, interact: 2, switch: 3 };
+      { confirm: 0, back: 1, interact: 2, top: 3 };
     if (edges[face.confirm]) { if (UI && UI.padConfirm) UI.padConfirm(); }
     else if (edges[face.back]) { if (UI && UI.padBack) UI.padBack(); }
     else if (edges[9]) {
+      if (game.state === 'paused') game.resume();
+      else if (UI && UI.primary) UI.primary();
+    }
+  },
+
+  menuMapped(game, down, edges, L) {
+    this.clearInput(true);
+
+    let dx = (down.dpadRight ? 1 : 0) - (down.dpadLeft ? 1 : 0);
+    let dy = (down.dpadDown ? 1 : 0) - (down.dpadUp ? 1 : 0);
+    if (!dx && !dy) {
+      if (Math.abs(L.x) > this.menuDeadzone || Math.abs(L.y) > this.menuDeadzone) {
+        if (Math.abs(L.x) >= Math.abs(L.y)) dx = L.x > 0 ? 1 : -1;
+        else dy = L.y > 0 ? 1 : -1;
+      }
+    }
+
+    this.applyMenuStep(dx, dy);
+
+    if (edges.a) { if (UI && UI.padConfirm) UI.padConfirm(); }
+    else if (edges.b) { if (UI && UI.padBack) UI.padBack(); }
+    else if (edges.start) {
       if (game.state === 'paused') game.resume();
       else if (UI && UI.primary) UI.primary();
     }
@@ -738,9 +888,348 @@ const PAD = {
     i.attack = false; i.shove = false;
     i.dash = false; i.interact = false; i.reload = false; i.slowmo = false;
     i.switchTo = null;
+    this._prevDpadX = 0;
     if (!keepMenu) {
       this._menuDir = '';
       this._menuTimer = 0;
     }
   },
 };
+
+const PAD_MAP = {
+  STORAGE_KEY: 'astartes-hulk-pad-mapping-v1',
+  current: null,
+  source: 'file',
+
+  clone(m) {
+    return JSON.parse(JSON.stringify(m));
+  },
+
+  isValid(m) {
+    return !!(m && typeof m === 'object' &&
+      m.buttons && typeof m.buttons === 'object' &&
+      m.axes && typeof m.axes === 'object');
+  },
+
+  defaultMapping() {
+    if (typeof window !== 'undefined' && this.isValid(window.PAD_MAPPING_FILE)) {
+      return this.clone(window.PAD_MAPPING_FILE);
+    }
+    return {
+      version: 1,
+      name: 'Standard Gamepad (Default)',
+      deviceId: '',
+      savedAt: 0,
+      buttons: {
+        a: { type: 'button', index: 0 }, b: { type: 'button', index: 1 },
+        x: { type: 'button', index: 2 }, y: { type: 'button', index: 3 },
+        lb: { type: 'button', index: 4 }, rb: { type: 'button', index: 5 },
+        lt: { type: 'button', index: 6 }, rt: { type: 'button', index: 7 },
+        back: { type: 'button', index: 8 }, start: { type: 'button', index: 9 },
+        l3: { type: 'button', index: 10 }, r3: { type: 'button', index: 11 },
+        dpadUp: { type: 'button', index: 12 }, dpadDown: { type: 'button', index: 13 },
+        dpadLeft: { type: 'button', index: 14 }, dpadRight: { type: 'button', index: 15 },
+        home: { type: 'button', index: 16 },
+      },
+      axes: {
+        lsX: { axis: 0, rest: 0, invert: false },
+        lsY: { axis: 1, rest: 0, invert: false },
+        rsX: { axis: 2, rest: 0, invert: false },
+        rsY: { axis: 3, rest: 0, invert: false },
+      },
+    };
+  },
+
+  init() {
+    return this.load();
+  },
+
+  load() {
+    const fileMap = this.defaultMapping();
+    let saved = null;
+    try {
+      const raw = localStorage.getItem(this.STORAGE_KEY);
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (this.isValid(parsed)) saved = parsed;
+      }
+    } catch (e) { /* ignore storage errors */ }
+
+    if (saved && (saved.savedAt || 0) >= (fileMap.savedAt || 0)) {
+      this.current = saved;
+      this.source = 'localStorage';
+    } else {
+      this.current = fileMap;
+      this.source = 'file';
+    }
+    return this.current;
+  },
+
+  save(mapping) {
+    const next = this.clone(mapping);
+    next.version = 1;
+    next.savedAt = Date.now();
+    this.current = next;
+    this.source = 'localStorage';
+    try {
+      localStorage.setItem(this.STORAGE_KEY, JSON.stringify(next));
+    } catch (e) { /* ignore storage errors */ }
+    return this.current;
+  },
+
+  resetToFile() {
+    try { localStorage.removeItem(this.STORAGE_KEY); } catch (e) { /* ignore */ }
+    this.current = this.defaultMapping();
+    this.source = 'file';
+    return this.current;
+  },
+
+  serializeFile(mapping) {
+    return 'window.PAD_MAPPING_FILE = ' + JSON.stringify(mapping || this.current || this.defaultMapping(), null, 2) + ';\n';
+  },
+
+  parseFileText(text) {
+    if (typeof text !== 'string') return null;
+    const i0 = text.indexOf('{');
+    const i1 = text.lastIndexOf('}');
+    if (i0 < 0 || i1 <= i0) return null;
+    try {
+      const parsed = JSON.parse(text.slice(i0, i1 + 1));
+      return this.isValid(parsed) ? parsed : null;
+    } catch (e) {
+      return null;
+    }
+  },
+
+  isMidRestButton(restVal) {
+    return typeof restVal === 'number' && restVal >= 0.20 && restVal <= 0.85;
+  },
+
+  snapshotRestButtons(gp) {
+    const buttons = (gp && gp.buttons) ? gp.buttons : [];
+    const out = [];
+    for (let i = 0; i < buttons.length; i++) {
+      const b = buttons[i];
+      const v = b && typeof b.value === 'number' ? b.value : 0;
+      out.push(this.isMidRestButton(v) ? +v.toFixed(3) : 0);
+    }
+    return out;
+  },
+
+  isButtonActive(b, restVal, threshold) {
+    if (!b) return false;
+    const val = typeof b.value === 'number' ? b.value : (b.pressed ? 1 : 0);
+    if (this.isMidRestButton(restVal)) {
+      const th = threshold != null ? threshold : 0.14;
+      return Math.abs(val - restVal) >= th;
+    }
+    const th = threshold != null ? threshold : 0.15;
+    return !!(b.pressed || val > th);
+  },
+
+  evalControl(gp, binding) {
+    if (!gp || !binding) return { pressed: false, value: 0 };
+    if (binding.type === 'button') {
+      const b = gp.buttons && gp.buttons[binding.index];
+      if (!b) return { pressed: false, value: 0 };
+      const val = typeof b.value === 'number' ? b.value : (b.pressed ? 1 : 0);
+      const pressed = !!(b.pressed || val > 0.12);
+      const outVal = pressed ? Math.max(val, b.pressed ? 1 : 0) : Math.max(0, val);
+      return { pressed, value: Math.max(0, Math.min(1, outVal)) };
+    }
+    if (binding.type === 'buttonAxis') {
+      const b = gp.buttons && binding.index < gp.buttons.length ? gp.buttons[binding.index] : null;
+      if (!b) return { pressed: false, value: 0 };
+      const rawV = typeof b.value === 'number' ? b.value : (b.pressed ? 1 : 0);
+      const rest = binding.rest != null ? binding.rest : 0.5;
+      const dir = binding.dir || 1;
+      const thresh = binding.threshold != null ? binding.threshold : 0.45;
+      const span = Math.max(0.2, dir > 0 ? 1 - rest : rest);
+      const norm = Math.max(0, Math.min(1, ((rawV - rest) * dir) / span));
+      return { pressed: norm >= thresh, value: norm };
+    }
+    if (binding.type === 'axis') {
+      const rawV = gp.axes && binding.index < gp.axes.length ? (gp.axes[binding.index] || 0) : 0;
+      const rest = binding.rest || 0;
+      const dir = binding.dir || 1;
+      const thresh = binding.threshold != null ? binding.threshold : 0.35;
+      const span = Math.max(0.25, dir > 0 ? 1 - rest : rest + 1);
+      const norm = Math.max(0, Math.min(1, ((rawV - rest) * dir) / span));
+      return { pressed: norm >= thresh, value: norm };
+    }
+    if (binding.type === 'hat') {
+      const rawV = gp.axes && binding.index < gp.axes.length ? (gp.axes[binding.index] || 0) : 0;
+      const tol = binding.tol != null ? binding.tol : 0.18;
+      const pressed = Math.abs(rawV) <= 1.05 && Math.abs(rawV - binding.value) <= tol;
+      return { pressed, value: pressed ? 1 : 0 };
+    }
+    return { pressed: false, value: 0 };
+  },
+
+  evalAxis(gp, spec) {
+    if (!gp || !spec) return 0;
+    if (spec.source === 'button') {
+      const b = gp.buttons && spec.index < gp.buttons.length ? gp.buttons[spec.index] : null;
+      if (!b) return 0;
+      const rawV = typeof b.value === 'number' ? b.value : (b.pressed ? 1 : 0);
+      const rest = spec.rest != null ? spec.rest : 0.5;
+      let val = rawV >= rest
+        ? (rawV - rest) / Math.max(0.2, 1 - rest)
+        : (rawV - rest) / Math.max(0.2, rest);
+      if (spec.invert) val = -val;
+      return Math.max(-1, Math.min(1, val));
+    }
+    if (!gp.axes || spec.axis >= gp.axes.length) return 0;
+    const rawV = gp.axes[spec.axis] || 0;
+    const rest = spec.rest || 0;
+    let val = rawV >= rest
+      ? (rawV - rest) / Math.max(0.25, 1 - rest)
+      : (rawV - rest) / Math.max(0.25, 1 + rest);
+    if (spec.invert) val = -val;
+    return Math.max(-1, Math.min(1, val));
+  },
+
+  detectControlInput(gp, restAxes, prevButtons, restButtons) {
+    if (!gp) return null;
+    const buttons = gp.buttons || [];
+    let bestBtn = -1, bestBtnVal = 0;
+    for (let i = 0; i < buttons.length; i++) {
+      if (this.isMidRestButton(restButtons && restButtons[i])) continue;
+      const b = buttons[i];
+      if (!b) continue;
+      const val = typeof b.value === 'number' ? b.value : (b.pressed ? 1 : 0);
+      const down = !!(b.pressed || val > 0.35);
+      if (down && !(prevButtons && prevButtons[i])) {
+        const score = val || 1;
+        if (score > bestBtnVal) {
+          bestBtnVal = score;
+          bestBtn = i;
+        }
+      }
+    }
+    if (bestBtn >= 0) return { type: 'button', index: bestBtn };
+
+    const axes = gp.axes || [];
+    let bestAx = -1, bestMag = 0, bestDelta = 0, bestRest = 0;
+    for (let i = 0; i < axes.length; i++) {
+      const v = axes[i] || 0;
+      const rest = (restAxes && i < restAxes.length) ? (restAxes[i] || 0) : 0;
+      if (Math.abs(rest) > 1.1 && Math.abs(v) <= 1.05) {
+        return { type: 'hat', index: i, value: +v.toFixed(4), tol: 0.18 };
+      }
+      const delta = v - rest;
+      const mag = Math.abs(delta);
+      if (mag > 0.55 && mag > bestMag) {
+        bestMag = mag;
+        bestAx = i;
+        bestDelta = delta;
+        bestRest = rest;
+      }
+    }
+    if (bestAx >= 0) {
+      return {
+        type: 'axis',
+        index: bestAx,
+        rest: +bestRest.toFixed(2),
+        dir: bestDelta > 0 ? 1 : -1,
+        threshold: 0.35,
+      };
+    }
+
+    let bestMidBtn = -1, bestMidMag = 0, bestMidDelta = 0, bestMidRest = 0.5;
+    for (let i = 0; i < buttons.length; i++) {
+      const rest = restButtons && restButtons[i];
+      if (!this.isMidRestButton(rest)) continue;
+      const b = buttons[i];
+      const v = b && typeof b.value === 'number' ? b.value : 0;
+      const delta = v - rest;
+      const span = Math.max(0.2, delta > 0 ? 1 - rest : rest);
+      const normMag = Math.abs(delta) / span;
+      if (normMag >= 0.70 && normMag > bestMidMag) {
+        bestMidMag = normMag;
+        bestMidBtn = i;
+        bestMidDelta = delta;
+        bestMidRest = rest;
+      }
+    }
+    if (bestMidBtn >= 0) {
+      return {
+        type: 'buttonAxis',
+        index: bestMidBtn,
+        rest: +bestMidRest.toFixed(3),
+        dir: bestMidDelta > 0 ? 1 : -1,
+        threshold: 0.45,
+      };
+    }
+    return null;
+  },
+
+  detectStickAxis(gp, restAxes, restButtons, excludeSpec, wantSign) {
+    if (!gp) return null;
+    const axes = gp.axes || [];
+    const buttons = gp.buttons || [];
+    let bestKind = null, bestIdx = -1, bestMag = 0, bestDelta = 0, bestRest = 0;
+
+    for (let i = 0; i < axes.length; i++) {
+      if (excludeSpec && excludeSpec.source !== 'button' && excludeSpec.axis === i) continue;
+      const rest = (restAxes && i < restAxes.length) ? (restAxes[i] || 0) : 0;
+      if (Math.abs(rest) > 0.6) continue;
+      const delta = (axes[i] || 0) - rest;
+      const span = delta > 0 ? Math.max(0.25, 1 - rest) : Math.max(0.25, 1 + rest);
+      const normMag = Math.abs(delta) / span;
+      if (normMag >= 0.55 && normMag > bestMag) {
+        bestKind = 'axis';
+        bestMag = normMag;
+        bestIdx = i;
+        bestDelta = delta;
+        bestRest = rest;
+      }
+    }
+
+    for (let i = 0; i < buttons.length; i++) {
+      if (excludeSpec && excludeSpec.source === 'button' && excludeSpec.index === i) continue;
+      const restB = restButtons && restButtons[i];
+      if (!this.isMidRestButton(restB)) continue;
+      const b = buttons[i];
+      const v = b && typeof b.value === 'number' ? b.value : 0;
+      const delta = v - restB;
+      const span = delta > 0 ? Math.max(0.2, 1 - restB) : Math.max(0.2, restB);
+      const normMag = Math.abs(delta) / span;
+      if (normMag >= 0.55 && normMag > bestMag) {
+        bestKind = 'button';
+        bestMag = normMag;
+        bestIdx = i;
+        bestDelta = delta;
+        bestRest = restB;
+      }
+    }
+
+    if (!bestKind) return null;
+    const invert = wantSign > 0 ? (bestDelta < 0) : (bestDelta > 0);
+    if (bestKind === 'button') {
+      return { source: 'button', index: bestIdx, rest: +bestRest.toFixed(3), invert };
+    }
+    return { axis: bestIdx, rest: +bestRest.toFixed(2), invert };
+  },
+
+  formatBinding(b) {
+    if (!b) return '—';
+    if (b.type === 'button') return 'B' + b.index;
+    if (b.type === 'buttonAxis') return 'B' + b.index + (b.dir > 0 ? '+' : '-');
+    if (b.type === 'axis') return 'A' + b.index + (b.dir > 0 ? '+' : '-');
+    if (b.type === 'hat') return 'H' + b.index;
+    return '—';
+  },
+
+  formatAxisPair(axX, axY) {
+    if (!axX && !axY) return '—';
+    const fmt = (s) => {
+      if (!s) return '?';
+      const prefix = s.source === 'button' ? ('B' + s.index) : ('A' + s.axis);
+      return prefix + (s.invert ? '!' : '');
+    };
+    return fmt(axX) + '/' + fmt(axY);
+  },
+};
+
+PAD_MAP.init();

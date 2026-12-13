@@ -107,6 +107,16 @@ const UI = {
       else if (act === 'restart') UI.game.restart();
       else if (act === 'next') UI.game.startLevel(parseInt(arg, 10));
       else if (act === 'quit') UI.game.toTitle();
+      else if (act === 'pad-test') UI.showPadTest(UI.game.state === 'paused' ? 'pause' : 'title');
+      else if (act === 'pad-test-back') UI.closePadTest();
+      else if (act === 'pad-test-reset') UI.resetPadTest();
+      else if (act === 'pad-test-copy') UI.copyPadTestReport();
+      else if (act === 'pad-cal-start') UI.startPadCalibration();
+      else if (act === 'pad-cal-skip') UI.skipPadCalStep();
+      else if (act === 'pad-cal-cancel') UI.cancelPadCalibration();
+      else if (act === 'pad-map-save') UI.savePadMappingFile();
+      else if (act === 'pad-map-load') UI.loadPadMappingFile();
+      else if (act === 'pad-map-reset') UI.resetPadMapping();
     });
 
     // Double-clicking a deck deploys straight to it, skipping the briefing.
@@ -211,6 +221,7 @@ const UI = {
   /* -------------------------------------------------------------- helpers */
 
   hide() {
+    this.stopPadTest();
     this.el.overlay.classList.add('hidden');
     this.primary = null;
     this.secondary = null;
@@ -222,6 +233,7 @@ const UI = {
   },
 
   show(opts) {
+    this.stopPadTest();
     this.el.kicker.innerHTML = opts.kicker || '';
     this.el.title.className = opts.titleClass || '';
     this.el.title.innerHTML = opts.title || '';
@@ -230,11 +242,12 @@ const UI = {
     this.el.actions.innerHTML = opts.actions || '';
     this.el.hint.innerHTML = opts.hint || '';
     this.el.overlay.classList.toggle('title-screen', !!opts.titleScreen);
+    this.el.overlay.classList.toggle('pad-test-screen', !!opts.padTestScreen);
     this.el.overlay.classList.remove('hidden');
     this.primary = opts.primary || null;
     this.secondary = opts.secondary || null;
 
-    if (typeof PAD !== 'undefined' && PAD.mode === 'pad') this.padResetFocus();
+    if (typeof PAD !== 'undefined' && PAD.mode === 'pad' && !opts.padTestScreen) this.padResetFocus();
     else this.padClearFocus();
 
     // retint the plate: default brass, or a screen's own mood
@@ -280,21 +293,21 @@ const UI = {
 
   padStatusHTML() {
     if (typeof PAD !== 'undefined' && PAD.mode === 'pad') {
-      return '<span>USB CONTROLLER</span> ONLINE · LEFT STICK MOVES · RIGHT STICK AIMS · RT FIRES';
+      return '<span>USB CONTROLLER</span> ONLINE · LEFT STICK MOVES · RIGHT STICK AIMS · RT / RB ATTACKS';
     }
-    return '<span>KEYBOARD + MOUSE</span> · plug in a controller and press any button to switch';
+    return '<span>KEYBOARD + MOUSE</span> · plug in a controller &amp; press any button, or use Controller Test';
   },
 
   bindingRows() {
     if (typeof PAD !== 'undefined' && PAD.mode === 'pad') {
       return '<div><span>Move</span><b>LEFT STICK</b></div>' +
         '<div><span>Aim</span><b>RIGHT STICK</b></div>' +
-        '<div><span>Fire / swing</span><b>RT</b></div>' +
-        '<div><span>Shove</span><b>LT</b></div>' +
+        '<div><span>Attack</span><b>RT / RB</b></div>' +
+        '<div><span>Shove</span><b>LT / LB</b></div>' +
         '<div><span>Combat roll</span><b>A</b></div>' +
-        '<div><span>Swap weapon</span><b>Y / LB / RB</b></div>' +
-        '<div><span>Bulkhead door</span><b>X</b></div>' +
-        '<div><span>Reload / Celeritas Reflex</span><b>R3 / B</b></div>' +
+        '<div><span>Celeritas Reflex</span><b>Y</b></div>' +
+        '<div><span>Swap weapon</span><b>B / D-PAD</b></div>' +
+        '<div><span>Door / Reload</span><b>X / R3</b></div>' +
         '<div><span>System</span><b>START · D-PAD · A · B</b></div>';
     }
     return '<div><span>Move</span><b>W A S D</b></div>' +
@@ -328,7 +341,7 @@ const UI = {
     if (this.el.overlay.classList.contains('title-screen')) {
       this.el.hint.innerHTML = this.titleHint(Object.keys(this.save.cleared).length);
     }
-    if (PAD.mode === 'pad' && this.isOpen()) this.padResetFocus();
+    if (PAD.mode === 'pad' && this.isOpen() && !this._padTestActive) this.padResetFocus();
     else this.padClearFocus();
   },
 
@@ -462,7 +475,8 @@ const UI = {
         '<div class="keys" id="bindKeys">' + this.bindingRows() + '</div>',
       actions:
         '<button class="btn btn-wide" data-action="levels">Board the hulk</button>' +
-        '<button class="btn ghost" data-action="level" data-arg="0">Quick purge (deck 1)</button>',
+        '<button class="btn ghost" data-action="level" data-arg="0">Quick purge (deck 1)</button>' +
+        '<button class="btn ghost" data-action="pad-test">Controller test</button>',
       hint: this.titleHint(cleared),
       primary: () => this.showLevels(),
     });
@@ -650,5 +664,838 @@ const UI = {
         : 'Replay any deck to chase a cleaner time',
       primary: () => this.showLevels(),
     });
+  },
+
+  /* ------------------------------------------------------ controller test */
+
+  _padTestActive: false,
+  _padTestRaf: null,
+  _padTestState: null,
+  _padTestReturn: 'title',
+  _onPadTestConnect: null,
+  _padCal: null,
+
+  PAD_CAL_STEPS: [
+    { key: 'a', prompt: 'PRESS BOTTOM FACE BUTTON (A)' },
+    { key: 'b', prompt: 'PRESS RIGHT FACE BUTTON (B)' },
+    { key: 'x', prompt: 'PRESS LEFT FACE BUTTON (X)' },
+    { key: 'y', prompt: 'PRESS TOP FACE BUTTON (Y)' },
+    { key: 'lb', prompt: 'PRESS LEFT BUMPER (LB)' },
+    { key: 'lt', prompt: 'PULL LEFT TRIGGER (LT)' },
+    { key: 'rb', prompt: 'PRESS RIGHT BUMPER (RB)' },
+    { key: 'rt', prompt: 'PULL RIGHT TRIGGER (RT)' },
+    { key: 'lsX', kind: 'stick', stick: 'L', wantSign: 1, prompt: 'PUSH LEFT STICK ALL THE WAY RIGHT' },
+    { key: 'lsY', kind: 'stick', stick: 'L', wantSign: -1, excludeKey: 'lsX', prompt: 'PUSH LEFT STICK ALL THE WAY UP' },
+    { key: 'l3', prompt: 'CLICK LEFT STICK IN (L3)' },
+    { key: 'rsX', kind: 'stick', stick: 'R', wantSign: 1, prompt: 'PUSH RIGHT STICK ALL THE WAY RIGHT' },
+    { key: 'rsY', kind: 'stick', stick: 'R', wantSign: -1, excludeKey: 'rsX', prompt: 'PUSH RIGHT STICK ALL THE WAY UP' },
+    { key: 'r3', prompt: 'CLICK RIGHT STICK IN (R3)' },
+    { key: 'dpadUp', prompt: 'PRESS D-PAD UP' },
+    { key: 'dpadDown', prompt: 'PRESS D-PAD DOWN' },
+    { key: 'dpadLeft', prompt: 'PRESS D-PAD LEFT' },
+    { key: 'dpadRight', prompt: 'PRESS D-PAD RIGHT' },
+    { key: 'back', prompt: 'PRESS BACK / SELECT / MINUS' },
+    { key: 'start', prompt: 'PRESS START / MENU / PLUS' },
+    { key: 'home', prompt: 'PRESS HOME / GUIDE BUTTON (OR SKIP)' },
+  ],
+
+  padTestActionsHTML(calibrating) {
+    if (calibrating) {
+      return '<button class="btn ghost" data-action="pad-cal-skip">Skip step</button>' +
+        '<button class="btn" data-action="pad-cal-cancel">Cancel calibration</button>';
+    }
+    return '<button class="btn" data-action="pad-cal-start">Calibrate</button>' +
+      '<button class="btn ghost" data-action="pad-map-save">Save file</button>' +
+      '<button class="btn ghost" data-action="pad-map-load">Load file</button>' +
+      '<button class="btn ghost" data-action="pad-map-reset">Reset default</button>' +
+      '<button class="btn ghost" data-action="pad-test-copy">Copy report</button>' +
+      '<button class="btn ghost" data-action="pad-test-back">Back</button>';
+  },
+
+  padDiagramSVG() {
+    return '<svg id="padSvg" viewBox="0 0 600 302" role="img" aria-label="Controller diagnostic diagram">' +
+      /* shoulders: LT / RT analog triggers and LB / RB bumpers */
+      '<rect class="pad-ctl" data-pad-key="lt" x="96" y="10" width="76" height="22" rx="4"/>' +
+      '<rect id="padFillLT" class="pad-fill" x="97" y="31" width="74" height="0" rx="2"/>' +
+      '<text class="pad-lbl" x="134" y="21">LT <tspan class="pad-idx" data-pad-idx="lt">B6</tspan></text>' +
+      '<rect class="pad-ctl" data-pad-key="lb" x="96" y="37" width="114" height="20" rx="5"/>' +
+      '<text class="pad-lbl" x="153" y="47">LB <tspan class="pad-idx" data-pad-idx="lb">B4</tspan></text>' +
+      '<rect class="pad-ctl" data-pad-key="rt" x="428" y="10" width="76" height="22" rx="4"/>' +
+      '<rect id="padFillRT" class="pad-fill" x="429" y="31" width="74" height="0" rx="2"/>' +
+      '<text class="pad-lbl" x="466" y="21">RT <tspan class="pad-idx" data-pad-idx="rt">B7</tspan></text>' +
+      '<rect class="pad-ctl" data-pad-key="rb" x="390" y="37" width="114" height="20" rx="5"/>' +
+      '<text class="pad-lbl" x="447" y="47">RB <tspan class="pad-idx" data-pad-idx="rb">B5</tspan></text>' +
+
+      /* controller body shell */
+      '<path class="pad-shell" d="M 122 64 L 478 64 C 514 64 536 96 544 158 L 554 242 ' +
+        'C 558 274 536 290 508 286 C 482 282 464 258 432 248 L 168 248 ' +
+        'C 136 258 118 282 92 286 C 64 290 42 274 46 242 L 56 158 C 64 96 86 64 122 64 Z"/>' +
+
+      /* center cluster: BACK / HOME / START */
+      '<rect class="pad-ctl" data-pad-key="back" x="246" y="110" width="40" height="16" rx="4"/>' +
+      '<text class="pad-lbl sm" x="266" y="118">BK <tspan class="pad-idx" data-pad-idx="back">B8</tspan></text>' +
+      '<circle class="pad-ctl" data-pad-key="home" cx="300" cy="118" r="12"/>' +
+      '<text class="pad-lbl sm" x="300" y="118"><tspan class="pad-idx" data-pad-idx="home">B16</tspan></text>' +
+      '<rect class="pad-ctl" data-pad-key="start" x="314" y="110" width="40" height="16" rx="4"/>' +
+      '<text class="pad-lbl sm" x="334" y="118">ST <tspan class="pad-idx" data-pad-idx="start">B9</tspan></text>' +
+
+      /* left stick (L3 + lsX/lsY) */
+      '<circle id="padSockL" class="pad-socket" cx="160" cy="130" r="34"/>' +
+      '<circle class="pad-dz" cx="160" cy="130" r="8"/>' +
+      '<line class="pad-cross" x1="126" y1="130" x2="194" y2="130"/>' +
+      '<line class="pad-cross" x1="160" y1="96" x2="160" y2="164"/>' +
+      '<line id="padVecL" class="pad-vec" x1="160" y1="130" x2="160" y2="130"/>' +
+      '<g id="padCalArrowL" class="pad-cal-arrow hidden" transform="translate(160,130)"><path d="M 8 -7 L 28 0 L 8 7 Z"/></g>' +
+      '<g id="padStickL" class="pad-stick" data-pad-key="l3" transform="translate(160,130)">' +
+        '<circle r="16"/>' +
+        '<text class="pad-lbl sm" x="0" y="0">L3 <tspan class="pad-idx" data-pad-idx="l3">B10</tspan></text>' +
+      '</g>' +
+
+      /* d-pad */
+      '<rect class="pad-hub" x="220" y="190" width="24" height="24"/>' +
+      '<rect class="pad-ctl" data-pad-key="dpadUp" x="220" y="166" width="24" height="24" rx="3"/>' +
+      '<text class="pad-lbl sm" x="232" y="178">U <tspan class="pad-idx" data-pad-idx="dpadUp">B12</tspan></text>' +
+      '<rect class="pad-ctl" data-pad-key="dpadDown" x="220" y="214" width="24" height="24" rx="3"/>' +
+      '<text class="pad-lbl sm" x="232" y="226">D <tspan class="pad-idx" data-pad-idx="dpadDown">B13</tspan></text>' +
+      '<rect class="pad-ctl" data-pad-key="dpadLeft" x="196" y="190" width="24" height="24" rx="3"/>' +
+      '<text class="pad-lbl sm" x="208" y="202">L <tspan class="pad-idx" data-pad-idx="dpadLeft">B14</tspan></text>' +
+      '<rect class="pad-ctl" data-pad-key="dpadRight" x="244" y="190" width="24" height="24" rx="3"/>' +
+      '<text class="pad-lbl sm" x="256" y="202">R <tspan class="pad-idx" data-pad-idx="dpadRight">B15</tspan></text>' +
+
+      /* right stick (R3 + rsX/rsY) */
+      '<circle id="padSockR" class="pad-socket" cx="368" cy="202" r="34"/>' +
+      '<circle class="pad-dz" cx="368" cy="202" r="8"/>' +
+      '<line class="pad-cross" x1="334" y1="202" x2="402" y2="202"/>' +
+      '<line class="pad-cross" x1="368" y1="168" x2="368" y2="236"/>' +
+      '<line id="padVecR" class="pad-vec" x1="368" y1="202" x2="368" y2="202"/>' +
+      '<g id="padCalArrowR" class="pad-cal-arrow hidden" transform="translate(368,202)"><path d="M 8 -7 L 28 0 L 8 7 Z"/></g>' +
+      '<g id="padStickR" class="pad-stick" data-pad-key="r3" transform="translate(368,202)">' +
+        '<circle r="16"/>' +
+        '<text class="pad-lbl sm" x="0" y="0">R3 <tspan class="pad-idx" data-pad-idx="r3">B11</tspan></text>' +
+      '</g>' +
+
+      /* right face buttons (Y, X, B, A) */
+      '<circle class="pad-ctl" data-pad-key="y" cx="440" cy="98" r="14"/>' +
+      '<text class="pad-lbl" x="440" y="98">Y <tspan class="pad-idx" data-pad-idx="y">B3</tspan></text>' +
+      '<circle class="pad-ctl" data-pad-key="x" cx="408" cy="130" r="14"/>' +
+      '<text class="pad-lbl" x="408" y="130">X <tspan class="pad-idx" data-pad-idx="x">B2</tspan></text>' +
+      '<circle class="pad-ctl" data-pad-key="b" cx="472" cy="130" r="14"/>' +
+      '<text class="pad-lbl" x="472" y="130">B <tspan class="pad-idx" data-pad-idx="b">B1</tspan></text>' +
+      '<circle class="pad-ctl" data-pad-key="a" cx="440" cy="162" r="14"/>' +
+      '<text class="pad-lbl" x="440" y="162">A <tspan class="pad-idx" data-pad-idx="a">B0</tspan></text>' +
+
+      /* live stick vector readouts */
+      '<text id="padReadL" class="pad-read" x="200" y="294">LS A0/A1: 0.00, 0.00</text>' +
+      '<text id="padReadR" class="pad-read" x="400" y="294">RS A2/A3: 0.00, 0.00</text>' +
+    '</svg>';
+  },
+
+  showPadTest(returnTo) {
+    this._padTestReturn = returnTo || 'title';
+    if (typeof PAD_MAP !== 'undefined' && !PAD_MAP.current) PAD_MAP.init();
+    this.show({
+      kicker: 'Hardware diagnostic · Web Gamepad API',
+      title: 'CONTROLLER TEST',
+      sub: 'Connect a controller, test every input, or run Calibrate to persist a custom map',
+      tone: 'live',
+      padTestScreen: true,
+      body:
+        '<div class="pad-tester">' +
+          '<div class="pad-conn" id="padTestConn">WAITING FOR CONTROLLER · PRESS ANY BUTTON TO CONNECT</div>' +
+          '<div class="pad-cal-banner hidden" id="padCalBanner">' +
+            '<span class="pad-cal-step" id="padCalStep">STEP 1 / 21</span>' +
+            '<b class="pad-cal-prompt" id="padCalPrompt">PRESS BOTTOM FACE BUTTON (A)</b>' +
+            '<span class="pad-cal-msg" id="padCalMsg">WAITING FOR INPUT…</span>' +
+          '</div>' +
+          '<div class="pad-main">' +
+            '<div class="pad-svg-wrap">' + this.padDiagramSVG() + '</div>' +
+            '<div class="pad-raw-grid">' +
+              '<div class="pad-raw-box">' +
+                '<div class="pad-raw-hdr"><span>RAW BUTTONS</span><b id="padRawLast">NONE</b></div>' +
+                '<div class="pad-raw-btns" id="padRawBtns"><span class="pad-empty">Waiting for input…</span></div>' +
+              '</div>' +
+              '<div class="pad-raw-box">' +
+                '<div class="pad-raw-hdr"><span>RAW AXES (LIVE · [MIN..MAX])</span><b id="padRawAxisCount">0</b></div>' +
+                '<div class="pad-raw-axes" id="padRawAxes"><span class="pad-empty">Waiting for input…</span></div>' +
+              '</div>' +
+            '</div>' +
+          '</div>' +
+        '</div>',
+      actions: this.padTestActionsHTML(false),
+      hint: 'Keyboard ESC cancels calibration or returns · mapping persists across sessions',
+      secondary: () => this._padCal ? this.cancelPadCalibration() : this.closePadTest(),
+    });
+
+    this._padTestActive = true;
+    this._padCal = null;
+    this._padTestState = {
+      index: null,
+      id: '',
+      mapping: '',
+      restAxes: {},
+      restButtons: {},
+      minAxes: [],
+      maxAxes: [],
+      lastBtn: null,
+      pressedSet: new Set(),
+      latestButtons: [],
+      latestAxes: [],
+    };
+    this.syncPadSvgLabels();
+    this._onPadTestConnect = (e) => {
+      if (!this._padTestActive || !this._padTestState) return;
+      if (this._padTestState.index === null && e && e.gamepad) {
+        this._padTestState.index = e.gamepad.index;
+      }
+    };
+    window.addEventListener('gamepadconnected', this._onPadTestConnect);
+    this.stepPadTest();
+    const loop = () => {
+      if (!this._padTestActive) return;
+      this.stepPadTest();
+      this._padTestRaf = requestAnimationFrame(loop);
+    };
+    this._padTestRaf = requestAnimationFrame(loop);
+  },
+
+  stopPadTest() {
+    this._padTestActive = false;
+    this._padCal = null;
+    if (this._padTestRaf !== null) {
+      cancelAnimationFrame(this._padTestRaf);
+      this._padTestRaf = null;
+    }
+    if (this._onPadTestConnect) {
+      window.removeEventListener('gamepadconnected', this._onPadTestConnect);
+      this._onPadTestConnect = null;
+    }
+  },
+
+  closePadTest() {
+    const ret = this._padTestReturn || 'title';
+    this.stopPadTest();
+    if (ret === 'pause' && this.game && this.game.state === 'paused') this.showPause();
+    else this.showTitle();
+  },
+
+  syncPadSvgLabels() {
+    const svg = this.el && this.el.body ? this.el.body.querySelector('#padSvg') : null;
+    const map = typeof PAD_MAP !== 'undefined' ? (PAD_MAP.current || PAD_MAP.defaultMapping()) : null;
+    if (!svg || !map) return;
+    const badges = svg.querySelectorAll('[data-pad-idx]');
+    for (let i = 0; i < badges.length; i++) {
+      const key = badges[i].getAttribute('data-pad-idx');
+      badges[i].textContent = PAD_MAP.formatBinding(map.buttons[key]);
+    }
+    const lRead = svg.querySelector('#padReadL');
+    const rRead = svg.querySelector('#padReadR');
+    if (lRead) lRead.textContent = 'LS ' + PAD_MAP.formatAxisPair(map.axes.lsX, map.axes.lsY) + ': 0.00, 0.00';
+    if (rRead) rRead.textContent = 'RS ' + PAD_MAP.formatAxisPair(map.axes.rsX, map.axes.rsY) + ': 0.00, 0.00';
+  },
+
+  resetPadTest() {
+    if (!this._padTestActive) return;
+    this._padCal = null;
+    this.el.actions.innerHTML = this.padTestActionsHTML(false);
+    this._padTestState = {
+      index: null,
+      id: '',
+      mapping: '',
+      restAxes: {},
+      restButtons: {},
+      minAxes: [],
+      maxAxes: [],
+      lastBtn: null,
+      pressedSet: new Set(),
+      latestButtons: [],
+      latestAxes: [],
+    };
+    const conn = this.el.body.querySelector('#padTestConn');
+    if (conn) {
+      conn.classList.remove('on');
+      conn.textContent = 'WAITING FOR CONTROLLER · PRESS ANY BUTTON TO CONNECT';
+    }
+    const btns = this.el.body.querySelector('#padRawBtns');
+    if (btns) btns.innerHTML = '<span class="pad-empty">Waiting for input…</span>';
+    const axes = this.el.body.querySelector('#padRawAxes');
+    if (axes) axes.innerHTML = '<span class="pad-empty">Waiting for input…</span>';
+    const last = this.el.body.querySelector('#padRawLast');
+    if (last) last.textContent = 'NONE';
+    const ac = this.el.body.querySelector('#padRawAxisCount');
+    if (ac) ac.textContent = '0';
+    this.clearPadSvgVisuals();
+    this.updatePadCalUI();
+    this.syncPadSvgLabels();
+    this.stepPadTest();
+  },
+
+  clearPadSvgVisuals() {
+    const svg = this.el.body.querySelector('#padSvg');
+    if (!svg) return;
+    const ctls = svg.querySelectorAll('[data-pad-key]');
+    for (let i = 0; i < ctls.length; i++) ctls[i].classList.remove('active');
+    const setFill = (id) => {
+      const r = svg.querySelector('#' + id);
+      if (!r) return;
+      r.setAttribute('y', '31');
+      r.setAttribute('height', '0');
+    };
+    setFill('padFillLT');
+    setFill('padFillRT');
+    const lStick = svg.querySelector('#padStickL');
+    const rStick = svg.querySelector('#padStickR');
+    if (lStick) lStick.setAttribute('transform', 'translate(160,130)');
+    if (rStick) rStick.setAttribute('transform', 'translate(368,202)');
+    const lVec = svg.querySelector('#padVecL');
+    const rVec = svg.querySelector('#padVecR');
+    if (lVec) { lVec.setAttribute('x2', '160'); lVec.setAttribute('y2', '130'); lVec.classList.remove('active'); }
+    if (rVec) { rVec.setAttribute('x2', '368'); rVec.setAttribute('y2', '202'); rVec.classList.remove('active'); }
+    this.syncPadSvgLabels();
+  },
+
+  stepPadTest() {
+    if (!this._padTestActive || !this._padTestState) return;
+    if (typeof navigator === 'undefined' || !navigator.getGamepads) return;
+    let list;
+    try { list = navigator.getGamepads(); } catch (e) { return; }
+    const st = this._padTestState;
+
+    if (st.index === null) {
+      let seenPad = null;
+      for (let i = 0; i < list.length; i++) {
+        const gp = list[i];
+        if (!gp || !gp.connected) continue;
+        if (!seenPad) seenPad = gp;
+        if (!st.restAxes[gp.index]) st.restAxes[gp.index] = (gp.axes || []).map((v) => v || 0);
+        if (!st.restButtons[gp.index]) st.restButtons[gp.index] = PAD_MAP.snapshotRestButtons(gp);
+        const rest = st.restAxes[gp.index];
+        const restB = st.restButtons[gp.index];
+        const anyBtn = (gp.buttons || []).some((b, bi) => PAD_MAP.isButtonActive(b, restB[bi], 0.22));
+        const anyAxis = (gp.axes || []).some((v, ai) => Math.abs((v || 0) - (rest[ai] || 0)) > 0.35);
+        if (anyBtn || anyAxis) {
+          st.index = gp.index;
+          if (this._padCal) {
+            this._padCal.waitRelease = true;
+            this._padCal.settleAt = 0;
+          }
+          break;
+        }
+      }
+      if (st.index === null) {
+        const conn = this.el.body.querySelector('#padTestConn');
+        if (conn) {
+          conn.classList.remove('on');
+          conn.textContent = seenPad
+            ? 'CONTROLLER DETECTED (' + (seenPad.id || 'USB PAD') + ') · PRESS ANY BUTTON TO CONNECT'
+            : 'WAITING FOR CONTROLLER · PRESS ANY BUTTON TO CONNECT';
+        }
+        if (this._padCal) this.updatePadCalUI();
+        return;
+      }
+    }
+
+    const gp = list[st.index];
+    if (!gp || !gp.connected) {
+      st.index = null;
+      st.minAxes = [];
+      st.maxAxes = [];
+      this.clearPadSvgVisuals();
+      const conn = this.el.body.querySelector('#padTestConn');
+      if (conn) {
+        conn.classList.remove('on');
+        conn.textContent = 'CONTROLLER DISCONNECTED · PRESS ANY BUTTON TO RECONNECT';
+      }
+      if (this._padCal) this.updatePadCalUI();
+      return;
+    }
+
+    st.id = gp.id || ('Gamepad #' + gp.index);
+    st.mapping = gp.mapping || 'raw';
+    const axes = gp.axes || [];
+    if (st.minAxes.length !== axes.length) {
+      st.minAxes = axes.map((v) => +(v || 0).toFixed(2));
+      st.maxAxes = axes.map((v) => +(v || 0).toFixed(2));
+    } else {
+      for (let i = 0; i < axes.length; i++) {
+        const v = +(axes[i] || 0).toFixed(2);
+        if (v < st.minAxes[i]) st.minAxes[i] = v;
+        if (v > st.maxAxes[i]) st.maxAxes[i] = v;
+      }
+    }
+    if (!st.restAxes[gp.index]) st.restAxes[gp.index] = axes.map((v) => v || 0);
+    if (!st.restButtons[gp.index]) st.restButtons[gp.index] = PAD_MAP.snapshotRestButtons(gp);
+
+    if (this._padCal) {
+      this.pollPadCalibration(gp);
+    } else {
+      this.updatePadTestVisuals(gp);
+    }
+  },
+
+  startPadCalibration() {
+    if (!this._padTestActive || !this._padTestState) return;
+    const st = this._padTestState;
+    const cal = {
+      step: 0,
+      waitRelease: false,
+      settleAt: 0,
+      doneKeys: new Set(),
+      prevButtons: [],
+      draft: {
+        version: 1,
+        name: (st.id || 'USB Controller') + ' (Calibrated)',
+        deviceId: st.id || '',
+        savedAt: 0,
+        buttons: {},
+        axes: {},
+      },
+    };
+    if (st.index !== null && typeof navigator !== 'undefined' && navigator.getGamepads) {
+      try {
+        const gp = navigator.getGamepads()[st.index];
+        if (gp && gp.connected) {
+          st.restAxes[gp.index] = (gp.axes || []).map((v) => v || 0);
+          const restB = PAD_MAP.snapshotRestButtons(gp);
+          st.restButtons[gp.index] = restB;
+          const anyBtn = (gp.buttons || []).some((b, bi) => PAD_MAP.isButtonActive(b, restB[bi], 0.22));
+          cal.waitRelease = anyBtn;
+          cal.prevButtons = (gp.buttons || []).map((b, bi) =>
+            !PAD_MAP.isMidRestButton(restB[bi]) && !!(b && (b.pressed || b.value > 0.35)));
+        }
+      } catch (e) { /* ignore */ }
+    }
+    this._padCal = cal;
+    this.el.actions.innerHTML = this.padTestActionsHTML(true);
+    this.clearPadSvgVisuals();
+    this.updatePadCalUI();
+  },
+
+  cancelPadCalibration() {
+    if (!this._padCal) return;
+    this._padCal = null;
+    this.el.actions.innerHTML = this.padTestActionsHTML(false);
+    this.updatePadCalUI();
+    this.syncPadSvgLabels();
+    this.toast('CALIBRATION CANCELLED');
+  },
+
+  skipPadCalStep() {
+    const cal = this._padCal;
+    if (!cal) return;
+    const spec = this.PAD_CAL_STEPS[cal.step];
+    if (spec) {
+      if (spec.kind === 'stick') cal.draft.axes[spec.key] = null;
+      else cal.draft.buttons[spec.key] = null;
+      cal.doneKeys.add(spec.key);
+    }
+    cal.step++;
+    cal.waitRelease = false;
+    cal.settleAt = 0;
+    if (cal.step >= this.PAD_CAL_STEPS.length) {
+      const st = this._padTestState;
+      let gp = null;
+      try {
+        if (st && st.index !== null) gp = navigator.getGamepads()[st.index];
+      } catch (e) { /* ignore */ }
+      this.finishPadCalibration(gp);
+    } else {
+      this.updatePadCalUI();
+    }
+  },
+
+  finishPadCalibration(gp) {
+    const cal = this._padCal;
+    const st = this._padTestState;
+    if (!cal) return;
+    if (st && st.id) {
+      cal.draft.deviceId = st.id;
+      cal.draft.name = st.id + ' (Calibrated)';
+    }
+    PAD_MAP.save(cal.draft);
+    this._padCal = null;
+    this.el.actions.innerHTML = this.padTestActionsHTML(false);
+    this.updatePadCalUI();
+    this.syncPadSvgLabels();
+    if (gp && gp.connected) this.updatePadTestVisuals(gp);
+    this.toast('CALIBRATION SAVED · USE SAVE FILE TO EXPORT pad-mapping.js');
+  },
+
+  updatePadCalUI() {
+    if (!this.el || !this.el.body) return;
+    const banner = this.el.body.querySelector('#padCalBanner');
+    const stepEl = this.el.body.querySelector('#padCalStep');
+    const promptEl = this.el.body.querySelector('#padCalPrompt');
+    const msgEl = this.el.body.querySelector('#padCalMsg');
+    const svg = this.el.body.querySelector('#padSvg');
+    const cal = this._padCal;
+    const st = this._padTestState;
+
+    if (!cal) {
+      if (banner) banner.classList.add('hidden');
+      if (svg) {
+        const cls = svg.querySelectorAll('.cal-target, .cal-done');
+        for (let i = 0; i < cls.length; i++) cls[i].classList.remove('cal-target', 'cal-done');
+        const arrL = svg.querySelector('#padCalArrowL');
+        const arrR = svg.querySelector('#padCalArrowR');
+        if (arrL) arrL.classList.add('hidden');
+        if (arrR) arrR.classList.add('hidden');
+      }
+      return;
+    }
+
+    const spec = this.PAD_CAL_STEPS[Math.min(cal.step, this.PAD_CAL_STEPS.length - 1)];
+    if (banner) banner.classList.remove('hidden');
+    if (stepEl) stepEl.textContent = 'STEP ' + (cal.step + 1) + ' / ' + this.PAD_CAL_STEPS.length;
+    if (promptEl) promptEl.textContent = spec.prompt;
+    if (msgEl) {
+      if (st && st.index === null) msgEl.textContent = 'PRESS ANY CONTROLLER BUTTON TO CONNECT FIRST';
+      else if (cal.waitRelease) msgEl.textContent = 'RELEASE ALL CONTROLS TO NEUTRAL…';
+      else msgEl.textContent = 'WAITING FOR INPUT…';
+    }
+
+    if (svg) {
+      const ctls = svg.querySelectorAll('[data-pad-key]');
+      for (let i = 0; i < ctls.length; i++) {
+        const k = ctls[i].getAttribute('data-pad-key');
+        ctls[i].classList.toggle('cal-target', spec.kind !== 'stick' && spec.key === k);
+        ctls[i].classList.toggle('cal-done', cal.doneKeys.has(k) && spec.key !== k);
+      }
+      const sockL = svg.querySelector('#padSockL');
+      const sockR = svg.querySelector('#padSockR');
+      const arrL = svg.querySelector('#padCalArrowL');
+      const arrR = svg.querySelector('#padCalArrowR');
+      const onL = spec.kind === 'stick' && spec.stick === 'L';
+      const onR = spec.kind === 'stick' && spec.stick === 'R';
+      if (sockL) {
+        sockL.classList.toggle('cal-target', onL);
+        sockL.classList.toggle('cal-done', !onL && cal.doneKeys.has('lsX') && cal.doneKeys.has('lsY'));
+      }
+      if (sockR) {
+        sockR.classList.toggle('cal-target', onR);
+        sockR.classList.toggle('cal-done', !onR && cal.doneKeys.has('rsX') && cal.doneKeys.has('rsY'));
+      }
+      if (arrL) {
+        arrL.classList.toggle('hidden', !onL);
+        if (onL) arrL.setAttribute('transform', spec.key === 'lsY' ? 'translate(160,130) rotate(-90)' : 'translate(160,130)');
+      }
+      if (arrR) {
+        arrR.classList.toggle('hidden', !onR);
+        if (onR) arrR.setAttribute('transform', spec.key === 'rsY' ? 'translate(368,202) rotate(-90)' : 'translate(368,202)');
+      }
+    }
+  },
+
+  pollPadCalibration(gp) {
+    const cal = this._padCal;
+    const st = this._padTestState;
+    if (!cal || !st) return;
+
+    this.updatePadRawPanels(gp);
+    const conn = this.el.body.querySelector('#padTestConn');
+    if (conn) {
+      conn.classList.add('on');
+      conn.textContent = 'CALIBRATING · ' + st.id + ' · ' + (gp.buttons ? gp.buttons.length : 0) +
+        ' BTNS · ' + (gp.axes ? gp.axes.length : 0) + ' AXES';
+    }
+
+    const buttons = gp.buttons || [];
+    const axes = gp.axes || [];
+    const rest = st.restAxes[gp.index] || [];
+    const restB = st.restButtons[gp.index] || [];
+    const curBtnDown = buttons.map((b, bi) =>
+      !PAD_MAP.isMidRestButton(restB[bi]) && !!(b && (b.pressed || b.value > 0.35)));
+    const anyBtn = buttons.some((b, bi) => PAD_MAP.isButtonActive(b, restB[bi], 0.14));
+    const anyAxis = axes.some((v, ai) => {
+      const r = rest[ai] || 0;
+      const val = v || 0;
+      if (Math.abs(r) > 1.1) return Math.abs(val) <= 1.05;
+      return Math.abs(val - r) > 0.25;
+    });
+
+    if (cal.waitRelease) {
+      const settled = typeof window !== 'undefined' && window.__SMOKE__
+        ? true
+        : performance.now() >= cal.settleAt;
+      if (!anyBtn && !anyAxis && settled) {
+        cal.waitRelease = false;
+      }
+      cal.prevButtons = curBtnDown;
+      this.updatePadCalUI();
+      return;
+    }
+
+    const spec = this.PAD_CAL_STEPS[cal.step];
+    if (!spec) {
+      this.finishPadCalibration(gp);
+      return;
+    }
+
+    let captured = false;
+    if (spec.kind === 'stick') {
+      const exclSpec = spec.excludeKey ? cal.draft.axes[spec.excludeKey] : null;
+      const detected = PAD_MAP.detectStickAxis(gp, rest, restB, exclSpec, spec.wantSign);
+      if (detected) {
+        cal.draft.axes[spec.key] = detected;
+        captured = true;
+      }
+    } else {
+      const detected = PAD_MAP.detectControlInput(gp, rest, cal.prevButtons, restB);
+      if (detected) {
+        cal.draft.buttons[spec.key] = detected;
+        captured = true;
+      }
+    }
+    cal.prevButtons = curBtnDown;
+
+    if (captured) {
+      cal.doneKeys.add(spec.key);
+      if (typeof SND !== 'undefined' && SND.ui) SND.ui(true);
+      cal.step++;
+      if (cal.step >= this.PAD_CAL_STEPS.length) {
+        this.finishPadCalibration(gp);
+        return;
+      }
+      cal.waitRelease = true;
+      cal.settleAt = (typeof window !== 'undefined' && window.__SMOKE__) ? 0 : performance.now() + 140;
+    }
+    this.updatePadCalUI();
+  },
+
+  updatePadTestVisuals(gp) {
+    const st = this._padTestState;
+    const buttons = gp.buttons || [];
+    const axes = gp.axes || [];
+    const map = typeof PAD_MAP !== 'undefined' ? (PAD_MAP.current || PAD_MAP.defaultMapping()) : null;
+
+    const conn = this.el.body.querySelector('#padTestConn');
+    if (conn) {
+      conn.classList.add('on');
+      const srcTag = PAD_MAP.source === 'localStorage' ? 'CALIBRATED (SAVED)' : 'js/pad-mapping.js';
+      conn.textContent = 'CONNECTED · ' + st.id + ' · ' + buttons.length + ' BTNS · ' + axes.length +
+        ' AXES · MAP: ' + srcTag;
+    }
+
+    const svg = this.el.body.querySelector('#padSvg');
+    if (svg && map) {
+      const ctls = svg.querySelectorAll('[data-pad-key]');
+      for (let i = 0; i < ctls.length; i++) {
+        const key = ctls[i].getAttribute('data-pad-key');
+        const res = PAD_MAP.evalControl(gp, map.buttons[key]);
+        ctls[i].classList.toggle('active', res.pressed);
+      }
+      const updateTrig = (id, binding) => {
+        const rect = svg.querySelector('#' + id);
+        if (!rect) return;
+        const val = PAD_MAP.evalControl(gp, binding).value;
+        const h = Math.round(val * 20);
+        rect.setAttribute('y', String(31 - h));
+        rect.setAttribute('height', String(h));
+      };
+      updateTrig('padFillLT', map.buttons.lt);
+      updateTrig('padFillRT', map.buttons.rt);
+
+      const updateStick = (stickId, vecId, readId, cx, cy, axSpec, aySpec, prefix) => {
+        const x = PAD_MAP.evalAxis(gp, axSpec);
+        const y = PAD_MAP.evalAxis(gp, aySpec);
+        const mag = Math.hypot(x, y);
+        const nx = mag > 1 ? x / mag : x;
+        const ny = mag > 1 ? y / mag : y;
+        const px = +(cx + nx * 22).toFixed(1);
+        const py = +(cy + ny * 22).toFixed(1);
+        const puck = svg.querySelector('#' + stickId);
+        const vec = svg.querySelector('#' + vecId);
+        const txt = svg.querySelector('#' + readId);
+        if (puck) puck.setAttribute('transform', 'translate(' + px + ',' + py + ')');
+        if (vec) {
+          vec.setAttribute('x2', String(px));
+          vec.setAttribute('y2', String(py));
+          vec.classList.toggle('active', mag > 0.12);
+        }
+        if (txt) {
+          const deg = mag > 0.12 ? ' · ' + Math.round(((Math.atan2(y, x) * 180 / Math.PI) + 360) % 360) + '°' : '';
+          txt.textContent = prefix + ' ' + PAD_MAP.formatAxisPair(axSpec, aySpec) + ': ' +
+            x.toFixed(2) + ', ' + y.toFixed(2) + deg;
+        }
+      };
+      updateStick('padStickL', 'padVecL', 'padReadL', 160, 130, map.axes.lsX, map.axes.lsY, 'LS');
+      updateStick('padStickR', 'padVecR', 'padReadR', 368, 202, map.axes.rsX, map.axes.rsY, 'RS');
+    }
+
+    this.updatePadRawPanels(gp);
+  },
+
+  updatePadRawPanels(gp) {
+    const st = this._padTestState;
+    const buttons = gp.buttons || [];
+    const axes = gp.axes || [];
+    const rest = st.restAxes[gp.index] || [];
+    const restB = st.restButtons[gp.index] || [];
+
+    const btnWrap = this.el.body.querySelector('#padRawBtns');
+    if (btnWrap) {
+      if (btnWrap.children.length !== buttons.length || btnWrap.querySelector('.pad-empty')) {
+        let html = '';
+        for (let i = 0; i < buttons.length; i++) {
+          html += '<span class="pad-raw-btn" data-rb="' + i + '">B' + i + '<b>0.0</b></span>';
+        }
+        btnWrap.innerHTML = html || '<span class="pad-empty">No buttons reported</span>';
+      }
+      st.latestButtons = [];
+      for (let i = 0; i < buttons.length; i++) {
+        const b = buttons[i];
+        const val = b ? (typeof b.value === 'number' ? b.value : (b.pressed ? 1 : 0)) : 0;
+        const on = PAD_MAP.isButtonActive(b, restB[i], 0.14);
+        st.latestButtons.push(on ? +val.toFixed(2) : 0);
+        if (on) {
+          st.lastBtn = 'B' + i + ' (' + val.toFixed(2) + ')';
+          st.pressedSet.add(i);
+        }
+        const chip = btnWrap.children[i];
+        if (chip) {
+          chip.classList.toggle('active', on);
+          chip.classList.toggle('seen', st.pressedSet.has(i));
+          const bEl = chip.querySelector('b');
+          if (bEl) bEl.textContent = (PAD_MAP.isMidRestButton(restB[i]) && val > 0.01 && val < 0.99)
+            ? val.toFixed(2) : (val >= 0.99 ? '1' : val.toFixed(1));
+        }
+      }
+      const last = this.el.body.querySelector('#padRawLast');
+      if (last) last.textContent = st.lastBtn || 'NONE';
+    }
+
+    const axWrap = this.el.body.querySelector('#padRawAxes');
+    if (axWrap) {
+      if (axWrap.children.length !== axes.length || axWrap.querySelector('.pad-empty')) {
+        let html = '';
+        for (let i = 0; i < axes.length; i++) {
+          html += '<div class="pad-axis-row" data-ra="' + i + '">' +
+            '<span class="pad-ax-n">A' + i + '</span>' +
+            '<span class="pad-axis-track"><span class="pad-axis-bar"></span></span>' +
+            '<span class="pad-ax-v">0.00</span>' +
+            '<span class="pad-ax-rng">[0..0]</span>' +
+          '</div>';
+        }
+        axWrap.innerHTML = html || '<span class="pad-empty">No axes reported</span>';
+      }
+      const ac = this.el.body.querySelector('#padRawAxisCount');
+      if (ac) ac.textContent = String(axes.length);
+      st.latestAxes = [];
+      for (let i = 0; i < axes.length; i++) {
+        const v = U.clamp(axes[i] || 0, -1, 1);
+        st.latestAxes.push(+v.toFixed(3));
+        const moved = Math.abs(v - (rest[i] || 0)) > 0.12;
+        const row = axWrap.children[i];
+        if (!row) continue;
+        row.classList.toggle('active', moved);
+        const bar = row.querySelector('.pad-axis-bar');
+        if (bar) {
+          if (v >= 0) {
+            bar.style.left = '50%';
+            bar.style.width = (v * 50).toFixed(1) + '%';
+          } else {
+            const w = (-v * 50);
+            bar.style.left = (50 - w).toFixed(1) + '%';
+            bar.style.width = w.toFixed(1) + '%';
+          }
+        }
+        const vEl = row.querySelector('.pad-ax-v');
+        if (vEl) vEl.textContent = (v >= 0 ? ' ' : '') + v.toFixed(2);
+        const rEl = row.querySelector('.pad-ax-rng');
+        if (rEl) rEl.textContent = '[' + st.minAxes[i].toFixed(1) + '..' + st.maxAxes[i].toFixed(1) + ']';
+      }
+    }
+  },
+
+  async savePadMappingFile() {
+    if (typeof PAD_MAP === 'undefined') return;
+    const text = PAD_MAP.serializeFile(PAD_MAP.current);
+    if (typeof window !== 'undefined' && window.showSaveFilePicker) {
+      try {
+        const handle = await window.showSaveFilePicker({
+          suggestedName: 'pad-mapping.js',
+          types: [{ description: 'Controller mapping JS', accept: { 'text/javascript': ['.js'] } }],
+        });
+        const w = await handle.createWritable();
+        await w.write(text);
+        await w.close();
+        this.toast('SAVED pad-mapping.js TO DISK');
+        return;
+      } catch (e) {
+        if (e && e.name === 'AbortError') return;
+      }
+    }
+    try {
+      const blob = new Blob([text], { type: 'text/javascript;charset=utf-8' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = 'pad-mapping.js';
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+      this.toast('DOWNLOADED pad-mapping.js — REPLACE js/pad-mapping.js');
+    } catch (e) {
+      this.toast('SAVE FAILED — USE COPY REPORT');
+    }
+  },
+
+  loadPadMappingFile() {
+    if (typeof document === 'undefined' || typeof PAD_MAP === 'undefined') return;
+    const inp = document.createElement('input');
+    inp.type = 'file';
+    inp.accept = '.js,.json,text/javascript,application/json';
+    inp.addEventListener('change', () => {
+      const file = inp.files && inp.files[0];
+      if (!file) return;
+      const reader = new FileReader();
+      reader.onload = () => {
+        const parsed = PAD_MAP.parseFileText(String(reader.result || ''));
+        if (!parsed) {
+          this.toast('INVALID CONTROLLER MAPPING FILE');
+          return;
+        }
+        PAD_MAP.save(parsed);
+        this.syncPadSvgLabels();
+        this.stepPadTest();
+        this.toast('LOADED CONTROLLER MAPPING');
+      };
+      reader.readAsText(file);
+    });
+    inp.click();
+  },
+
+  resetPadMapping() {
+    if (typeof PAD_MAP === 'undefined') return;
+    PAD_MAP.resetToFile();
+    this.syncPadSvgLabels();
+    this.stepPadTest();
+    this.toast('MAPPING RESET TO js/pad-mapping.js');
+  },
+
+  copyPadTestReport() {
+    const st = this._padTestState;
+    if (!st) return;
+    const report = JSON.stringify({
+      id: st.id || null,
+      mapping: st.mapping || null,
+      buttonsCount: st.latestButtons.length,
+      axesCount: st.latestAxes.length,
+      axes: st.latestAxes,
+      minAxes: st.minAxes,
+      maxAxes: st.maxAxes,
+      pressedButtonsSeen: Array.from(st.pressedSet).sort((a, b) => a - b),
+      restButtons: st.index !== null ? (st.restButtons[st.index] || null) : null,
+      lastBtn: st.lastBtn,
+      savedMapping: typeof PAD_MAP !== 'undefined' ? PAD_MAP.current : null,
+    });
+    if (typeof navigator !== 'undefined' && navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(report).then(
+        () => this.toast('CONTROLLER REPORT COPIED'),
+        () => this.toast(st.lastBtn ? ('LAST: ' + st.lastBtn) : 'NO CONTROLLER DATA')
+      );
+    } else {
+      this.toast(st.lastBtn ? ('LAST: ' + st.lastBtn) : 'NO CONTROLLER DATA');
+    }
   },
 };

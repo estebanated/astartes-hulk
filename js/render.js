@@ -2591,7 +2591,7 @@ class Renderer {
     const now = performance.now();
     const fresh = g.slowReadyPulse > 0
       ? U.clamp01(g.slowReadyPulse / (g.slowReadyPulseMax || 2.6)) : 0;
-    const key = (typeof PAD !== 'undefined' && PAD.mode === 'pad') ? 'B' : 'E';
+    const key = (typeof PAD !== 'undefined' && PAD.mode === 'pad') ? 'Y' : 'E';
     const label = 'CELERITAS REFLEX' + (charges > 1 ? ' ×' + charges : '') + ' · ' + key;
 
     ctx.save();
@@ -3004,7 +3004,7 @@ class Renderer {
     if (PAD.mode === 'pad') {
       ctx.font = `bold 9px ${mono}`;
       ctx.fillStyle = 'rgba(166,178,196,0.55)';
-      ctx.fillText('Y / LB / RB  SWAP   ·   LT  SHOVE   ·   A  ROLL   ·   B  CELERITAS REFLEX   ·   R3  RELOAD',
+      ctx.fillText('RT / RB  ATTACK   ·   LT / LB  SHOVE   ·   A  DASH   ·   Y  SLOW-MO   ·   B / D-PAD  SWAP   ·   R3  RELOAD',
         bx + 3, by - 13);
     }
 
@@ -3100,7 +3100,7 @@ class Renderer {
     } else if (slowCharges > 0) {
       ctx.fillStyle = '#ffe6a8';
       ctx.fillText('READY' + (slowCharges > 1 ? ' ×' + slowCharges : '') +
-        ' · ' + (padOn ? 'B' : 'E'), spx + 10, spy + 20);
+        ' · ' + (padOn ? 'Y' : 'E'), spx + 10, spy + 20);
     } else {
       const into = g.score % g.slowInterval;
       ctx.fillStyle = 'rgba(205,214,228,0.78)';
