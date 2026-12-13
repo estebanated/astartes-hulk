@@ -2136,24 +2136,55 @@
       { vx: 0, vy: 0, swing: 0, invuln: 0.02 },
     ];
     let marineDraws = 0, marineMinPx = Infinity;
+    const drawMarineBox = (box, st) => {
+      p.vx = st.vx; p.vy = st.vy; p.swing = st.swing || 0; p.invuln = st.invuln || 0;
+      p.muzzle = st.muzzle || 0; p.recoil = st.recoil || 0; p.meltaFlash = st.meltaFlash || 0;
+      p.reload = st.reload || 0; p.reloadWeapon = st.reloadWeapon || '';
+      ctx.save();
+      ctx.setTransform(1, 0, 0, 1, 0, 0);
+      ctx.clearRect(640 - (box >> 1), 360 - (box >> 1), box, box);
+      ctx.translate(640 - p.x, 360 - p.y);
+      g.renderer.drawPlayer(g);
+      ctx.restore();
+      const px = countAlpha(box);
+      if (px < marineMinPx) marineMinPx = px;
+      return px;
+    };
     for (let dir = 0; dir < 8; dir++) {
       const a = dir * (Math.PI / 4);
       for (let si = 0; si < pStates.length; si++) {
-        const st = pStates[si];
         p.aim = a;
-        p.vx = st.vx; p.vy = st.vy; p.swing = st.swing; p.invuln = st.invuln;
-        ctx.save();
-        ctx.setTransform(1, 0, 0, 1, 0, 0);
-        ctx.clearRect(580, 300, 120, 120);
-        ctx.translate(640 - p.x, 360 - p.y);
-        g.renderer.drawPlayer(g);
-        ctx.restore();
-        const px = countAlpha(96);
-        if (px < marineMinPx) marineMinPx = px;
+        const px = drawMarineBox(96, pStates[si]);
         check('sprite.marine.d' + dir + '.s' + si, px > 0, px);
         marineDraws++;
       }
     }
+
+    const firearmVariants = [['bolter', 'marineBolter'], ['melta', 'marineMelta']];
+    for (let vi = 0; vi < firearmVariants.length; vi++) {
+      const [weap, key] = firearmVariants[vi];
+      if (!g.renderer.sprites[key]) continue;
+      p.weapon = weap;
+      p.owned[weap] = true;
+      const fStates = [
+        { vx: 0, vy: 0 },
+        { vx: 120, vy: 0 },
+        { vx: 0, vy: 0, muzzle: 0.05 },
+        { vx: 0, vy: 0, recoil: 0.8 },
+        { vx: 0, vy: 0, reload: 0.5, reloadWeapon: weap },
+        { vx: 0, vy: 0, invuln: 0.02 },
+      ];
+      for (let dir = 0; dir < 8; dir++) {
+        for (let si = 0; si < fStates.length; si++) {
+          p.aim = dir * (Math.PI / 4);
+          const px = drawMarineBox(112, fStates[si]);
+          check('sprite.' + key + '.d' + dir + '.s' + si, px > 0, px);
+          marineDraws++;
+        }
+      }
+    }
+    p.weapon = 'sword';
+    p.muzzle = 0; p.recoil = 0; p.meltaFlash = 0; p.reload = 0; p.invuln = 0;
 
     let xenoDraws = 0;
     for (let i = 0; i < keys.length; i++) {

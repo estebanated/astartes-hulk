@@ -42,6 +42,14 @@ ENEMY_SPECS = [
 # Optional per-enemy manual crop boxes: [(x0, x1, y0, y1), ...] for 6 frames.
 ENEMY_FRAME_OVERRIDES = {}
 
+MARINE_VARIANTS = [
+    ("marineBolter", "marine_style_b_bolter_sheet.jpg", "marine_bolter"),
+    ("marineMelta",  "marine_style_b_melta_sheet.jpg",  "marine_melta"),
+]
+
+# Optional per-variant manual crop boxes: [(x0, x1, y0, y1), ...] for 4 frames (TL, TR, BL, BR).
+MARINE_FRAME_OVERRIDES = {}
+
 # Source frame specs: (x0, x1, y0, y1, pivot_x, pivot_y)
 # Pivots sit at the center of the helmet/torso so rotation and slashes stay anchored.
 SOURCE_FRAMES = [
@@ -254,11 +262,13 @@ def synthesize_walk_frame(idle_cell, step_side):
             if 0 <= tx < w and 0 <= ty < h:
                 out[ty][tx] = col
 
-    # Forward-stepping boot peeks into the open chest/hip gap (x=42..47, y=31..35 or 37..41)
+    # Forward-stepping boot peeks into the open chest/hip gap relative to cell center
+    half_w = w // 2
+    half_h = h // 2
     if step_side < 0:
-        draw_boot(42, 33)
+        draw_boot(half_w + 6, half_h - 3)
     else:
-        draw_boot(42, 39)
+        draw_boot(half_w + 6, half_h + 3)
 
     # Composite the marine body on top with 1px stride rock
     for y in range(h):
@@ -565,6 +575,182 @@ def compile_enemy_3x2(src_path, cell_size, idle_target_px, etype=None):
     return png_bytes, sheet, sheet_w, sheet_h
 
 
+def compile_marine_2x2(src_path, key, cell_size=84):
+    """Compile a 2x2 East-facing marine firearm sheet (idle, fire, recoil, reload) into 8x6."""
+    w, h, raw = decode_rgb(src_path)
+    global BG_TOL
+    prev_tol = BG_TOL
+    BG_TOL = 28
+    try:
+        fg = border_flood_mask(w, h, raw)
+    finally:
+        BG_TOL = prev_tol
+
+    boxes = MARINE_FRAME_OVERRIDES.get(key)
+    if not boxes:
+        row_counts = [sum(fg[y * w:(y + 1) * w]) for y in range(h)]
+        split_y = split_projection_valley(row_counts, int(h * 0.35), int(h * 0.65))
+        boxes = []
+        for ry0, ry1 in ((0, split_y), (split_y, h)):
+            col_counts = [0] * w
+            for y in range(ry0, ry1):
+                base = y * w
+                for x in range(w):
+                    if fg[base + x]:
+                        col_counts[x] += 1
+            split_x = split_projection_valley(col_counts, int(w * 0.35), int(w * 0.65))
+            boxes.extend([(0, split_x, ry0, ry1), (split_x, w, ry0, ry1)])
+
+    frame_infos = []
+    for x0, x1, y0, y1 in boxes:
+        sub_w = max(1, x1 - x0)
+        sub_h = max(1, y1 - y0)
+        seen = bytearray(sub_w * sub_h)
+        comps = []
+        for ly in range(sub_h):
+            sy = y0 + ly
+            for lx in range(sub_w):
+                sx = x0 + lx
+                s_idx = sy * w + sx
+                l_idx = ly * sub_w + lx
+                if not fg[s_idx] or seen[l_idx]:
+                    continue
+                q = deque([(lx, ly)])
+                seen[l_idx] = 1
+                pts = []
+                while q:
+                    cx, cy = q.popleft()
+                    pts.append((x0 + cx, y0 + cy))
+                    for dy in (-1, 0, 1):
+                        for dx in (-1, 0, 1):
+                            if dx == 0 and dy == 0:
+                                continue
+                            nx, ny = cx + dx, cy + dy
+                            if 0 <= nx < sub_w and 0 <= ny < sub_h:
+                                nl = ny * sub_w + nx
+                                if not seen[nl] and fg[(y0 + ny) * w + (x0 + nx)]:
+                                    seen[nl] = 1
+                                    q.append((nx, ny))
+                comps.append(pts)
+
+        if not comps:
+            raise RuntimeError(f"{key}: empty quadrant {(x0, x1, y0, y1)} in {src_path}")
+        kept = []
+        for c in comps:
+            if len(c) < 10:
+                for gx, gy in c:
+                    fg[gy * w + gx] = 0
+            else:
+                kept.extend(c)
+        if not kept:
+            raise RuntimeError(f"{key}: all pixels filtered in {(x0, x1, y0, y1)}")
+
+        xs = [p[0] for p in kept]
+        ys = [p[1] for p in kept]
+        fx0, fx1 = min(xs), max(xs)
+        fy0, fy1 = min(ys), max(ys)
+        bw = fx1 - fx0 + 1
+        bh = fy1 - fy0 + 1
+        # Left 42% of pixels anchors backpack + pauldrons vertically, ignoring flying shells/muzzle flashes.
+        core_x_lim = fx0 + int(bw * 0.42)
+        core_ys = [py for (px, py) in kept if px <= core_x_lim]
+        ty0, ty1 = min(core_ys), max(core_ys)
+        torso_h = ty1 - ty0 + 1
+        anc_y = (ty0 + ty1) / 2.0
+        frame_infos.append((fx0, fx1, fy0, fy1, bw, bh, torso_h, anc_y))
+
+    # Align torso shoulder height & backpack offset to marineChainsword (35px tall, backpack 16px left of center).
+    idle_torso_h = frame_infos[0][6]
+    scale = 35.0 / idle_torso_h
+    half = cell_size / 2.0
+    target_left = [half - 16.0, half - 16.5, half - 18.0, half - 16.0]
+    for ci, fi in enumerate(frame_infos):
+        avail = (cell_size - 3.0) - target_left[ci]
+        if fi[4] * scale > avail:
+            scale = min(scale, avail / fi[4])
+
+    base_4 = []
+    for ci, (fx0, fx1, fy0, fy1, bw, bh, torso_h, anc_y) in enumerate(frame_infos):
+        anc_x = fx0 + (half - target_left[ci]) / scale
+        cell = [[(0, 0, 0, 0) for _ in range(cell_size)] for _ in range(cell_size)]
+        for cy in range(cell_size):
+            ry0 = anc_y + (cy - half) / scale
+            ry1 = anc_y + (cy + 1 - half) / scale
+            if ry1 <= fy0 or ry0 > fy1:
+                continue
+            sy0 = max(fy0, int(ry0))
+            sy1 = min(fy1 + 1, max(sy0 + 1, int(ry1)))
+            for cx in range(cell_size):
+                rx0 = anc_x + (cx - half) / scale
+                rx1 = anc_x + (cx + 1 - half) / scale
+                if rx1 <= fx0 or rx0 > fx1:
+                    continue
+                sx0 = max(fx0, int(rx0))
+                sx1 = min(fx1 + 1, max(sx0 + 1, int(rx1)))
+                tot = 0
+                fg_cols = []
+                non_out = []
+                out_cnt = 0
+                for sy in range(sy0, sy1):
+                    row_i = sy * w
+                    for sx in range(sx0, sx1):
+                        tot += 1
+                        idx = row_i + sx
+                        if fg[idx]:
+                            p = idx * 3
+                            r, g, b = raw[p], raw[p + 1], raw[p + 2]
+                            fg_cols.append((r, g, b))
+                            if max(r, g, b) < 34:
+                                out_cnt += 1
+                            else:
+                                non_out.append((r, g, b))
+                if tot and len(fg_cols) >= tot * 0.45:
+                    if out_cnt >= len(fg_cols) * 0.28:
+                        cell[cy][cx] = (8, 10, 16, 255)
+                    else:
+                        pool = non_out if non_out else fg_cols
+                        rs = sorted(c[0] for c in pool)
+                        gs = sorted(c[1] for c in pool)
+                        bs = sorted(c[2] for c in pool)
+                        m = len(pool) // 2
+                        cell[cy][cx] = (rs[m], gs[m], bs[m], 255)
+        cell = clean_stray_pixels(cell)
+        for y in range(cell_size):
+            for x in range(cell_size):
+                if cell[y][x][3] > 0 and (x == 0 or x == cell_size - 1 or y == 0 or y == cell_size - 1):
+                    print(f"warning: {key} col {ci} touches cell border at ({x},{y})", file=sys.stderr)
+        base_4.append(cell)
+
+    f_idle, f_fire, f_recoil, f_reload = base_4
+    f_walk_a = synthesize_walk_frame(f_idle, -1)
+    f_walk_b = synthesize_walk_frame(f_idle, 1)
+    east_cols = [f_idle, f_walk_a, f_walk_b, f_fire, f_recoil, f_reload]
+
+    se_cols = [rot45_cw_rotsprite(c) for c in east_cols]
+    rows_8 = [
+        east_cols,
+        se_cols,
+        [rot90_cw(c) for c in east_cols],
+        [rot90_cw(c) for c in se_cols],
+        [rot180(c) for c in east_cols],
+        [rot180(c) for c in se_cols],
+        [rot270_cw(c) for c in east_cols],
+        [rot270_cw(c) for c in se_cols],
+    ]
+    sheet_w = cell_size * 6
+    sheet_h = cell_size * 8
+    sheet = [[(0, 0, 0, 0) for _ in range(sheet_w)] for _ in range(sheet_h)]
+    for ri, row_cells in enumerate(rows_8):
+        for ci, cell in enumerate(row_cells):
+            oy = ri * cell_size
+            ox = ci * cell_size
+            for y in range(cell_size):
+                sheet[oy + y][ox:ox + cell_size] = cell[y]
+
+    png_bytes = encode_png(sheet_w, sheet_h, sheet)
+    return png_bytes, sheet, sheet_w, sheet_h, cell_size
+
+
 def build():
     if not os.path.exists(SRC_IMG):
         sys.exit(f"missing source image: {SRC_IMG}")
@@ -620,6 +806,17 @@ def build():
 
     assets = [("marineChainsword", CELL, cols_n, b64,
                '["idle", "walkA", "walkB", "wind", "slash", "recover"]')]
+    variant_outputs = []
+    for vkey, fname, out_stem in MARINE_VARIANTS:
+        vpath = os.path.join(ROOT, "tools", "sprite-sources", fname)
+        if not os.path.exists(vpath):
+            continue
+        vpng, vsheet, vsw, vsh, vcell = compile_marine_2x2(vpath, vkey)
+        vb64 = base64.b64encode(vpng).decode("ascii")
+        assets.append((vkey, vcell, 6, vb64,
+                       '["idle", "walkA", "walkB", "fire", "recoil", "reload"]'))
+        variant_outputs.append((vkey, out_stem, vcell, vpng, vsheet, vsw, vsh))
+
     enemy_outputs = []
     for etype, fname, cell_size, target_px in ENEMY_SPECS:
         spath = os.path.join(ROOT, "tools", "sprite-sources", fname)
@@ -668,7 +865,7 @@ window.SPRITE_META = {{
 {meta_lines}
 }};
 """
-    return png_bytes, sheet, sheet_w, sheet_h, js_body, enemy_outputs
+    return png_bytes, sheet, sheet_w, sheet_h, js_body, variant_outputs, enemy_outputs
 
 
 def write_preview(sheet, sw, sh, cell_size=CELL, out_path=OUT_PREVIEW):
@@ -701,7 +898,7 @@ def main():
     ap.add_argument("--check", action="store_true", help="fail if js/sprite-assets.js is out of date")
     args = ap.parse_args()
 
-    png_bytes, sheet, sw, sh, js_body, enemy_outputs = build()
+    png_bytes, sheet, sw, sh, js_body, variant_outputs, enemy_outputs = build()
 
     if args.check:
         cur = open(OUT_JS).read() if os.path.exists(OUT_JS) else ""
@@ -716,6 +913,13 @@ def main():
     with open(OUT_PNG, "wb") as f:
         f.write(png_bytes)
     write_preview(sheet, sw, sh)
+    for vkey, out_stem, cell_size, vpng, vsheet, vsw, vsh in variant_outputs:
+        vpath = os.path.join(ART_DIR, f"{out_stem}_8dir_sheet.png")
+        ppath = os.path.join(ART_DIR, f"{out_stem}_8dir_preview.png")
+        with open(vpath, "wb") as f:
+            f.write(vpng)
+        write_preview(vsheet, vsw, vsh, cell_size=cell_size, out_path=ppath)
+        print(f"  {vkey}: {vsw}x{vsh} ({cell_size}px cell)")
     for etype, cell_size, epng, esheet, esw, esh in enemy_outputs:
         epath = os.path.join(ART_DIR, f"enemy_{etype}_8dir_sheet.png")
         ppath = os.path.join(ART_DIR, f"enemy_{etype}_8dir_preview.png")

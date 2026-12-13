@@ -2035,8 +2035,11 @@ class Renderer {
       ctx.globalAlpha = 1;
     }
 
-    const spr = p.weapon === 'sword' && this.sprites && this.sprites.marineChainsword &&
-      this.sprites.marineChainsword.ready ? this.sprites.marineChainsword : null;
+    const sprKey = p.weapon === 'sword' ? 'marineChainsword'
+      : p.weapon === 'bolter' ? 'marineBolter'
+      : p.weapon === 'melta' ? 'marineMelta' : null;
+    const spr = sprKey && this.sprites && this.sprites[sprKey] && this.sprites[sprKey].ready
+      ? this.sprites[sprKey] : null;
     const inv = p.invuln > 0 && Math.floor(p.invuln * 20) % 2 === 0;
 
     ctx.save();
@@ -2061,26 +2064,38 @@ class Renderer {
 
     if (spr) {
       let aimAng = p.aim;
-      if (p.dash > 0 && p.dashSpin) {
+      if (p.weapon === 'sword' && p.dash > 0 && p.dashSpin) {
         const frac = 1 - U.clamp01(p.dash / PLAYER.dashTime);
         aimAng = p.dashDir + frac * TAU;
       }
       const row = ((Math.round(aimAng / (Math.PI / 4)) % 8) + 8) % 8;
+      const walkSeq = [1, 0, 2, 0];
 
       let col = 0;
-      if (p.swing > 0) {
-        const total = PLAYER.swingWind + PLAYER.swingActive + PLAYER.swingRec;
-        const t = 1 - p.swing / total;
-        const w0 = PLAYER.swingWind / total;
-        const w1 = (PLAYER.swingWind + PLAYER.swingActive) / total;
-        if (t < w0) col = 3;
-        else if (t < w1) col = 4;
-        else col = 5;
-      } else if (p.dash > 0 && p.dashSpin) {
-        col = 4;
-      } else if (p.moving) {
-        const walkSeq = [1, 0, 2, 0];
-        col = walkSeq[Math.floor(p.stepPhase * 4) & 3];
+      if (p.weapon === 'sword') {
+        if (p.swing > 0) {
+          const total = PLAYER.swingWind + PLAYER.swingActive + PLAYER.swingRec;
+          const t = 1 - p.swing / total;
+          const w0 = PLAYER.swingWind / total;
+          const w1 = (PLAYER.swingWind + PLAYER.swingActive) / total;
+          if (t < w0) col = 3;
+          else if (t < w1) col = 4;
+          else col = 5;
+        } else if (p.dash > 0 && p.dashSpin) {
+          col = 4;
+        } else if (p.moving) {
+          col = walkSeq[Math.floor(p.stepPhase * 4) & 3];
+        }
+      } else if (p.weapon === 'bolter') {
+        if (p.reload > 0 && p.reloadWeapon === 'bolter') col = 5;
+        else if (p.muzzle > 0) col = 3;
+        else if (p.recoil > 0.35) col = 4;
+        else if (p.moving) col = walkSeq[Math.floor(p.stepPhase * 4) & 3];
+      } else if (p.weapon === 'melta') {
+        if (p.reload > 0 && p.reloadWeapon === 'melta') col = 5;
+        else if (p.muzzle > 0) col = 3;
+        else if (p.meltaFlash > 0 || p.recoil > 0.25) col = 4;
+        else if (p.moving) col = walkSeq[Math.floor(p.stepPhase * 4) & 3];
       }
 
       const m = spr.meta;
@@ -2096,6 +2111,29 @@ class Renderer {
         ctx.save();
         ctx.rotate(row * (Math.PI / 4));
         this.drawPlayerBlood(ctx, p);
+        ctx.restore();
+      }
+
+      if (p.weapon === 'bolter' && p.muzzle > 0) {
+        const k = p.muzzle / 0.055;
+        ctx.save();
+        ctx.rotate(p.aim);
+        ctx.globalCompositeOperation = 'lighter';
+        ctx.fillStyle = '#ffdc9a';
+        ctx.globalAlpha = k * 0.55;
+        ctx.beginPath(); ctx.arc(28, 0, 12 * k, 0, TAU); ctx.fill();
+        ctx.restore();
+      } else if (p.weapon === 'melta') {
+        const k = U.clamp01(Math.max(p.meltaFlash > 0 ? p.meltaFlash / 0.16 : 0, 0.24));
+        ctx.save();
+        ctx.rotate(p.aim);
+        ctx.globalCompositeOperation = 'lighter';
+        const grd = ctx.createRadialGradient(34, 0, 0, 34, 0, 28 * k);
+        grd.addColorStop(0, 'rgba(220,248,255,0.9)');
+        grd.addColorStop(0.5, 'rgba(120,210,255,0.45)');
+        grd.addColorStop(1, 'rgba(120,210,255,0)');
+        ctx.fillStyle = grd;
+        ctx.beginPath(); ctx.arc(34, 0, 28 * k, 0, TAU); ctx.fill();
         ctx.restore();
       }
     } else {
