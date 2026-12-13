@@ -39,6 +39,16 @@ ENEMY_SPECS = [
     ("tyrant",     "enemy_tyrant_sheet.jpg",     176, 112),
 ]
 
+ENEMY_CORPSE_SOURCE = "enemy_corpses_sheet.jpg"
+ENEMY_CORPSE_SPECS = [
+    ("gaunt",      56,  36),
+    ("hormagaunt", 72,  46),
+    ("ripper",     56,  38),
+    ("warrior",    88,  58),
+    ("carnifex",   140, 96),
+    ("tyrant",     176, 120),
+]
+
 # Optional per-enemy manual crop boxes: [(x0, x1, y0, y1), ...] for 6 frames.
 ENEMY_FRAME_OVERRIDES = {}
 
@@ -402,153 +412,140 @@ def split_projection_valley(counts, lo, hi):
     return best_i
 
 
-def compile_enemy_3x2(src_path, cell_size, idle_target_px, etype=None):
-    """Compile a 3x2 East-facing enemy animation sheet into an 8-dir x 6-col sheet."""
-    w, h, raw = decode_rgb(src_path)
-    # Slightly looser tolerance for generated JPEG compression around #141820
-    global BG_TOL
-    prev_tol = BG_TOL
-    BG_TOL = 28
-    try:
-        fg = border_flood_mask(w, h, raw)
-    finally:
-        BG_TOL = prev_tol
+def _grid_boxes_3x2(w, h, fg):
+    """Split a 3x2 sheet into 6 (x0, x1, y0, y1) bounding regions via projection valleys."""
+    row_counts = [sum(fg[y * w:(y + 1) * w]) for y in range(h)]
+    split_y = split_projection_valley(row_counts, int(h * 0.35), int(h * 0.65))
+    boxes = []
+    for ry0, ry1 in ((0, split_y), (split_y, h)):
+        col_counts = [0] * w
+        for y in range(ry0, ry1):
+            base = y * w
+            for x in range(w):
+                if fg[base + x]:
+                    col_counts[x] += 1
+        sx1 = split_projection_valley(col_counts, int(w * 0.22), int(w * 0.44))
+        sx2 = split_projection_valley(col_counts, int(w * 0.56), int(w * 0.78))
+        boxes.extend([(0, sx1, ry0, ry1), (sx1, sx2, ry0, ry1), (sx2, w, ry0, ry1)])
+    return boxes
 
-    boxes = ENEMY_FRAME_OVERRIDES.get(etype)
-    if not boxes:
-        row_counts = [sum(fg[y * w:(y + 1) * w]) for y in range(h)]
-        split_y = split_projection_valley(row_counts, int(h * 0.35), int(h * 0.65))
-        boxes = []
-        for ry0, ry1 in ((0, split_y), (split_y, h)):
-            col_counts = [0] * w
-            for y in range(ry0, ry1):
-                base = y * w
-                for x in range(w):
-                    if fg[base + x]:
-                        col_counts[x] += 1
-            sx1 = split_projection_valley(col_counts, int(w * 0.22), int(w * 0.44))
-            sx2 = split_projection_valley(col_counts, int(w * 0.56), int(w * 0.78))
-            boxes.extend([(0, sx1, ry0, ry1), (sx1, sx2, ry0, ry1), (sx2, w, ry0, ry1)])
 
-    frame_infos = []
-    for x0, x1, y0, y1 in boxes:
-        sub_w = max(1, x1 - x0)
-        sub_h = max(1, y1 - y0)
-        seen = bytearray(sub_w * sub_h)
-        comps = []
-        for ly in range(sub_h):
-            sy = y0 + ly
-            for lx in range(sub_w):
-                sx = x0 + lx
-                s_idx = sy * w + sx
-                l_idx = ly * sub_w + lx
-                if not fg[s_idx] or seen[l_idx]:
-                    continue
-                q = deque([(lx, ly)])
-                seen[l_idx] = 1
-                pts = []
-                while q:
-                    cx, cy = q.popleft()
-                    pts.append((x0 + cx, y0 + cy))
-                    for dy in (-1, 0, 1):
-                        for dx in (-1, 0, 1):
-                            if dx == 0 and dy == 0:
-                                continue
-                            nx, ny = cx + dx, cy + dy
-                            if 0 <= nx < sub_w and 0 <= ny < sub_h:
-                                nl = ny * sub_w + nx
-                                if not seen[nl] and fg[(y0 + ny) * w + (x0 + nx)]:
-                                    seen[nl] = 1
-                                    q.append((nx, ny))
-                comps.append(pts)
-
-        if not comps:
-            raise RuntimeError(f"{etype}: empty cell box {(x0, x1, y0, y1)} in {src_path}")
-        max_len = max(len(c) for c in comps)
-        min_keep = max(25, int(max_len * 0.005))
-        kept = []
-        for c in comps:
-            if len(c) < min_keep:
-                for gx, gy in c:
-                    fg[gy * w + gx] = 0
-            else:
-                kept.extend(c)
-        if not kept:
-            raise RuntimeError(f"{etype}: all pixels filtered in {(x0, x1, y0, y1)}")
-
-        xs = sorted(p[0] for p in kept)
-        ys = sorted(p[1] for p in kept)
-        fx0, fx1 = xs[0], xs[-1]
-        fy0, fy1 = ys[0], ys[-1]
-        bw = fx1 - fx0 + 1
-        bh = fy1 - fy0 + 1
-        # Use bounding-box center so protruding attack limbs stay cleanly padded,
-        # blended 50/50 with pixel median for torso stability.
-        med_x = xs[len(xs) // 2]
-        med_y = ys[len(ys) // 2]
-        anc_x = 0.5 * med_x + 0.5 * ((fx0 + fx1) / 2.0)
-        anc_y = 0.5 * med_y + 0.5 * ((fy0 + fy1) / 2.0)
-        frame_infos.append((fx0, fx1, fy0, fy1, bw, bh, anc_x, anc_y))
-
-    idle_bw, idle_bh = frame_infos[0][4], frame_infos[0][5]
-    max_any_dim = max(max(fi[4], fi[5]) for fi in frame_infos)
-    scale = idle_target_px / max(idle_bw, idle_bh)
-    max_allowed = cell_size - 6
-    if max_any_dim * scale > max_allowed:
-        scale = max_allowed / max_any_dim
-
-    half = cell_size / 2.0
-    east_cols = []
-    for ci, (fx0, fx1, fy0, fy1, bw, bh, anc_x, anc_y) in enumerate(frame_infos):
-        cell = [[(0, 0, 0, 0) for _ in range(cell_size)] for _ in range(cell_size)]
-        for cy in range(cell_size):
-            ry0 = anc_y + (cy - half) / scale
-            ry1 = anc_y + (cy + 1 - half) / scale
-            if ry1 <= fy0 or ry0 > fy1:
+def _extract_box_info(w, h, fg, box, label, min_keep_floor=25):
+    """Filter JPEG speckles in one region and return its bounding box + blended anchor."""
+    x0, x1, y0, y1 = box
+    sub_w = max(1, x1 - x0)
+    sub_h = max(1, y1 - y0)
+    seen = bytearray(sub_w * sub_h)
+    comps = []
+    for ly in range(sub_h):
+        sy = y0 + ly
+        for lx in range(sub_w):
+            sx = x0 + lx
+            s_idx = sy * w + sx
+            l_idx = ly * sub_w + lx
+            if not fg[s_idx] or seen[l_idx]:
                 continue
-            sy0 = max(fy0, int(ry0))
-            sy1 = min(fy1 + 1, max(sy0 + 1, int(ry1)))
-            for cx in range(cell_size):
-                rx0 = anc_x + (cx - half) / scale
-                rx1 = anc_x + (cx + 1 - half) / scale
-                if rx1 <= fx0 or rx0 > fx1:
-                    continue
-                sx0 = max(fx0, int(rx0))
-                sx1 = min(fx1 + 1, max(sx0 + 1, int(rx1)))
-                tot = 0
-                fg_cols = []
-                non_out = []
-                out_cnt = 0
-                for sy in range(sy0, sy1):
-                    row_i = sy * w
-                    for sx in range(sx0, sx1):
-                        tot += 1
-                        idx = row_i + sx
-                        if fg[idx]:
-                            p = idx * 3
-                            r, g, b = raw[p], raw[p + 1], raw[p + 2]
-                            fg_cols.append((r, g, b))
-                            if max(r, g, b) < 34:
-                                out_cnt += 1
-                            else:
-                                non_out.append((r, g, b))
-                if tot and len(fg_cols) >= tot * 0.45:
-                    if out_cnt >= len(fg_cols) * 0.28:
-                        cell[cy][cx] = (8, 10, 16, 255)
-                    else:
-                        pool = non_out if non_out else fg_cols
-                        rs = sorted(c[0] for c in pool)
-                        gs = sorted(c[1] for c in pool)
-                        bs = sorted(c[2] for c in pool)
-                        m = len(pool) // 2
-                        cell[cy][cx] = (rs[m], gs[m], bs[m], 255)
-        cell = clean_stray_pixels(cell)
-        for y in range(cell_size):
-            for x in range(cell_size):
-                if cell[y][x][3] > 0 and (x == 0 or x == cell_size - 1 or y == 0 or y == cell_size - 1):
-                    print(f"warning: {etype} col {ci} touches cell border at ({x},{y})", file=sys.stderr)
-        east_cols.append(cell)
+            q = deque([(lx, ly)])
+            seen[l_idx] = 1
+            pts = []
+            while q:
+                cx, cy = q.popleft()
+                pts.append((x0 + cx, y0 + cy))
+                for dy in (-1, 0, 1):
+                    for dx in (-1, 0, 1):
+                        if dx == 0 and dy == 0:
+                            continue
+                        nx, ny = cx + dx, cy + dy
+                        if 0 <= nx < sub_w and 0 <= ny < sub_h:
+                            nl = ny * sub_w + nx
+                            if not seen[nl] and fg[(y0 + ny) * w + (x0 + nx)]:
+                                seen[nl] = 1
+                                q.append((nx, ny))
+            comps.append(pts)
 
+    if not comps:
+        raise RuntimeError(f"{label}: empty cell box {box}")
+    max_len = max(len(c) for c in comps)
+    min_keep = max(min_keep_floor, int(max_len * 0.005))
+    kept = []
+    for c in comps:
+        if len(c) < min_keep:
+            for gx, gy in c:
+                fg[gy * w + gx] = 0
+        else:
+            kept.extend(c)
+    if not kept:
+        raise RuntimeError(f"{label}: all pixels filtered in {box}")
+
+    xs = sorted(p[0] for p in kept)
+    ys = sorted(p[1] for p in kept)
+    fx0, fx1 = xs[0], xs[-1]
+    fy0, fy1 = ys[0], ys[-1]
+    bw = fx1 - fx0 + 1
+    bh = fy1 - fy0 + 1
+    med_x = xs[len(xs) // 2]
+    med_y = ys[len(ys) // 2]
+    anc_x = 0.5 * med_x + 0.5 * ((fx0 + fx1) / 2.0)
+    anc_y = 0.5 * med_y + 0.5 * ((fy0 + fy1) / 2.0)
+    return (fx0, fx1, fy0, fy1, bw, bh, anc_x, anc_y)
+
+
+def _downsample_box_to_cell(w, h, raw, fg, info, cell_size, scale, label, col_idx=0):
+    """Median-downsample a segmented foreground box into a square cell_size RGBA grid."""
+    fx0, fx1, fy0, fy1, _, _, anc_x, anc_y = info
+    half = cell_size / 2.0
+    cell = [[(0, 0, 0, 0) for _ in range(cell_size)] for _ in range(cell_size)]
+    for cy in range(cell_size):
+        ry0 = anc_y + (cy - half) / scale
+        ry1 = anc_y + (cy + 1 - half) / scale
+        if ry1 <= fy0 or ry0 > fy1:
+            continue
+        sy0 = max(fy0, int(ry0))
+        sy1 = min(fy1 + 1, max(sy0 + 1, int(ry1)))
+        for cx in range(cell_size):
+            rx0 = anc_x + (cx - half) / scale
+            rx1 = anc_x + (cx + 1 - half) / scale
+            if rx1 <= fx0 or rx0 > fx1:
+                continue
+            sx0 = max(fx0, int(rx0))
+            sx1 = min(fx1 + 1, max(sx0 + 1, int(rx1)))
+            tot = 0
+            fg_cols = []
+            non_out = []
+            out_cnt = 0
+            for sy in range(sy0, sy1):
+                row_i = sy * w
+                for sx in range(sx0, sx1):
+                    tot += 1
+                    idx = row_i + sx
+                    if fg[idx]:
+                        p = idx * 3
+                        r, g, b = raw[p], raw[p + 1], raw[p + 2]
+                        fg_cols.append((r, g, b))
+                        if max(r, g, b) < 34:
+                            out_cnt += 1
+                        else:
+                            non_out.append((r, g, b))
+            if tot and len(fg_cols) >= tot * 0.45:
+                if out_cnt >= len(fg_cols) * 0.28:
+                    cell[cy][cx] = (8, 10, 16, 255)
+                else:
+                    pool = non_out if non_out else fg_cols
+                    rs = sorted(c[0] for c in pool)
+                    gs = sorted(c[1] for c in pool)
+                    bs = sorted(c[2] for c in pool)
+                    m = len(pool) // 2
+                    cell[cy][cx] = (rs[m], gs[m], bs[m], 255)
+    cell = clean_stray_pixels(cell)
+    for y in range(cell_size):
+        for x in range(cell_size):
+            if cell[y][x][3] > 0 and (x == 0 or x == cell_size - 1 or y == 0 or y == cell_size - 1):
+                print(f"warning: {label} col {col_idx} touches cell border at ({x},{y})", file=sys.stderr)
+    return cell
+
+
+def _build_8dir_sheet(east_cols, cell_size):
+    """Expand a list of East-facing columns into an 8-direction PNG + sheet array."""
     se_cols = [rot45_cw_rotsprite(c) for c in east_cols]
     rows_8 = [
         east_cols,
@@ -570,9 +567,58 @@ def compile_enemy_3x2(src_path, cell_size, idle_target_px, etype=None):
             ox = ci * cell_size
             for y in range(cell_size):
                 sheet[oy + y][ox:ox + cell_size] = cell[y]
+    return encode_png(sheet_w, sheet_h, sheet), sheet, sheet_w, sheet_h
 
-    png_bytes = encode_png(sheet_w, sheet_h, sheet)
-    return png_bytes, sheet, sheet_w, sheet_h
+
+def compile_enemy_3x2(src_path, cell_size, idle_target_px, etype=None):
+    """Compile a 3x2 East-facing enemy animation sheet into an 8-dir x 6-col sheet."""
+    w, h, raw = decode_rgb(src_path)
+    global BG_TOL
+    prev_tol = BG_TOL
+    BG_TOL = 28
+    try:
+        fg = border_flood_mask(w, h, raw)
+    finally:
+        BG_TOL = prev_tol
+
+    boxes = ENEMY_FRAME_OVERRIDES.get(etype) or _grid_boxes_3x2(w, h, fg)
+    frame_infos = [_extract_box_info(w, h, fg, b, etype or src_path) for b in boxes]
+
+    idle_bw, idle_bh = frame_infos[0][4], frame_infos[0][5]
+    max_any_dim = max(max(fi[4], fi[5]) for fi in frame_infos)
+    scale = idle_target_px / max(idle_bw, idle_bh)
+    max_allowed = cell_size - 6
+    if max_any_dim * scale > max_allowed:
+        scale = max_allowed / max_any_dim
+
+    east_cols = [
+        _downsample_box_to_cell(w, h, raw, fg, fi, cell_size, scale, etype or src_path, ci)
+        for ci, fi in enumerate(frame_infos)
+    ]
+    return _build_8dir_sheet(east_cols, cell_size)
+
+
+def compile_enemy_corpses_3x2(src_path):
+    """Cut a single 3x2 sheet of all 6 Tyranid corpses into 6 8-dir x 1-col sheets."""
+    w, h, raw = decode_rgb(src_path)
+    global BG_TOL
+    prev_tol = BG_TOL
+    BG_TOL = 28
+    try:
+        fg = border_flood_mask(w, h, raw)
+    finally:
+        BG_TOL = prev_tol
+
+    boxes = _grid_boxes_3x2(w, h, fg)
+    out = []
+    for box, (etype, cell_size, target_px) in zip(boxes, ENEMY_CORPSE_SPECS):
+        info = _extract_box_info(w, h, fg, box, f"corpse_{etype}", min_keep_floor=18)
+        bw, bh = info[4], info[5]
+        scale = min(target_px / max(bw, bh), (cell_size - 6) / max(bw, bh))
+        cell = _downsample_box_to_cell(w, h, raw, fg, info, cell_size, scale, f"corpse_{etype}", 0)
+        epng, esheet, esw, esh = _build_8dir_sheet([cell], cell_size)
+        out.append((etype, cell_size, epng, esheet, esw, esh))
+    return out
 
 
 def compile_marine_2x2(src_path, key, cell_size=84):
@@ -829,6 +875,14 @@ def build():
                        '["idle", "walkA", "walkB", "wind", "strike", "recover"]'))
         enemy_outputs.append((etype, cell_size, epng, esheet, esw, esh))
 
+    corpse_outputs = []
+    cpath = os.path.join(ROOT, "tools", "sprite-sources", ENEMY_CORPSE_SOURCE)
+    if os.path.exists(cpath):
+        corpse_outputs = compile_enemy_corpses_3x2(cpath)
+        for etype, cell_size, cpng, _, _, _ in corpse_outputs:
+            cb64 = base64.b64encode(cpng).decode("ascii")
+            assets.append(("xeno_dead_" + etype, cell_size, 1, cb64, '["corpse"]'))
+
     asset_lines = "\n".join(f'  "{k}": "data:image/png;base64,{d}",' for k, _, _, d, _ in assets)
     meta_lines = "\n".join(
         f"""  "{k}": {{
@@ -865,7 +919,7 @@ window.SPRITE_META = {{
 {meta_lines}
 }};
 """
-    return png_bytes, sheet, sheet_w, sheet_h, js_body, variant_outputs, enemy_outputs
+    return png_bytes, sheet, sheet_w, sheet_h, js_body, variant_outputs, enemy_outputs, corpse_outputs
 
 
 def write_preview(sheet, sw, sh, cell_size=CELL, out_path=OUT_PREVIEW):
@@ -898,7 +952,7 @@ def main():
     ap.add_argument("--check", action="store_true", help="fail if js/sprite-assets.js is out of date")
     args = ap.parse_args()
 
-    png_bytes, sheet, sw, sh, js_body, variant_outputs, enemy_outputs = build()
+    png_bytes, sheet, sw, sh, js_body, variant_outputs, enemy_outputs, corpse_outputs = build()
 
     if args.check:
         cur = open(OUT_JS).read() if os.path.exists(OUT_JS) else ""
@@ -927,6 +981,22 @@ def main():
             f.write(epng)
         write_preview(esheet, esw, esh, cell_size=cell_size, out_path=ppath)
         print(f"  xeno_{etype}: {esw}x{esh} ({cell_size}px cell)")
+    if corpse_outputs:
+        row_h = max(cs for _, cs, _, _, _, _ in corpse_outputs)
+        col_w = row_h
+        comb_w = col_w * len(corpse_outputs)
+        comb_h = row_h * 8
+        comb = [[(0, 0, 0, 0) for _ in range(comb_w)] for _ in range(comb_h)]
+        for ci, (etype, cell_size, cpng, csheet, csw, csh) in enumerate(corpse_outputs):
+            with open(os.path.join(ART_DIR, f"enemy_dead_{etype}_8dir_sheet.png"), "wb") as f:
+                f.write(cpng)
+            pad = (row_h - cell_size) // 2
+            for ri in range(8):
+                for y in range(cell_size):
+                    comb[ri * row_h + pad + y][ci * col_w + pad:ci * col_w + pad + cell_size] = csheet[ri * cell_size + y]
+            print(f"  xeno_dead_{etype}: {csw}x{csh} ({cell_size}px cell)")
+        write_preview(comb, comb_w, comb_h, cell_size=row_h,
+                      out_path=os.path.join(ART_DIR, "enemy_corpses_8dir_preview.png"))
     print(f"wrote {os.path.relpath(OUT_JS, ROOT)} ({sw}x{sh} PNG -> {len(png_bytes)/1024:.1f} KiB, {len(js_body)/1024:.1f} KiB JS)")
 
 

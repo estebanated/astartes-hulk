@@ -406,6 +406,7 @@ class Game {
   spawnCorpse(x) {
     if (this.corpses.length >= 80) this.corpses.shift();
     this.corpses.push({
+      type: x.type,
       def: x.def,
       x: x.x, y: x.y,
       r: x.r,

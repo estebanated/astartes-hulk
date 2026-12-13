@@ -2188,7 +2188,7 @@
 
     let xenoDraws = 0;
     for (let i = 0; i < keys.length; i++) {
-      const m = /^xeno_(.+)$/.exec(keys[i]);
+      const m = /^xeno_(?!dead_)(.+)$/.exec(keys[i]);
       if (!m) continue;
       const type = m[1];
       const meta = window.SPRITE_META[keys[i]];
@@ -2222,7 +2222,33 @@
       }
     }
 
-    return { keys, dims, marineDraws, marineMinPx, xenoDraws };
+    let corpseDraws = 0;
+    const savedCorpses = g.corpses.slice();
+    for (let i = 0; i < keys.length; i++) {
+      const m = /^xeno_dead_(.+)$/.exec(keys[i]);
+      if (!m) continue;
+      const type = m[1];
+      const sx = g.spawnXeno(type, p.x + 60, p.y, false);
+      const def = sx && sx.def;
+      if (!check('sprite.corpseDef.' + type, !!def)) continue;
+      const meta = window.SPRITE_META[keys[i]];
+      const box = Math.min(360, Math.max(80, (meta.drawSize || 72) + 24));
+      for (let dir = 0; dir < 8; dir++) {
+        g.corpses = [{ type, def, x: p.x + 60, y: p.y, r: def.r, facing: dir * (Math.PI / 4), alpha: 0.5 }];
+        ctx.save();
+        ctx.setTransform(1, 0, 0, 1, 0, 0);
+        ctx.clearRect(640 - (box >> 1), 360 - (box >> 1), box, box);
+        ctx.translate(640 - (p.x + 60), 360 - p.y);
+        g.renderer.drawCorpses(g);
+        ctx.restore();
+        const px = countAlpha(box);
+        check('sprite.dead.' + type + '.d' + dir, px > 0, px);
+        corpseDraws++;
+      }
+    }
+    g.corpses = savedCorpses;
+
+    return { keys, dims, marineDraws, marineMinPx, xenoDraws, corpseDraws };
   }
 
   /** Entering Deck 5's boss room seals & locks its bulkheads and locks on the Tyrant. */

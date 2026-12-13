@@ -796,9 +796,23 @@ class Renderer {
       ctx.ellipse(0, r * 0.2, r * 1.8, r * 1.08, 0, 0, TAU);
       ctx.fill();
 
-      ctx.rotate(c.facing);
+      const deadKey = c.type ? ('xeno_dead_' + c.type) : null;
+      const spr = deadKey && this.sprites && this.sprites[deadKey] && this.sprites[deadKey].ready
+        ? this.sprites[deadKey] : null;
       ctx.globalAlpha = c.alpha;
-      this.drawDeadXenoBody(ctx, d, r);
+      if (spr) {
+        const m = spr.meta;
+        const ds = m.drawSize || m.cellW;
+        const row = ((Math.round(c.facing / (Math.PI / 4)) % 8) + 8) % 8;
+        const prevSmooth = ctx.imageSmoothingEnabled;
+        ctx.imageSmoothingEnabled = false;
+        ctx.drawImage(spr.img, 0, row * m.cellH, m.cellW, m.cellH,
+          Math.round(-ds / 2), Math.round(-ds / 2), ds, ds);
+        ctx.imageSmoothingEnabled = prevSmooth;
+      } else {
+        ctx.rotate(c.facing);
+        this.drawDeadXenoBody(ctx, d, r);
+      }
 
       ctx.restore();
     }
