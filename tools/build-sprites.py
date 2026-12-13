@@ -40,6 +40,7 @@ ENEMY_SPECS = [
 ]
 
 ENEMY_CORPSE_SOURCE = "enemy_corpses_sheet.jpg"
+MARINE_DEAD_SOURCE = "marine_style_b_dead_sheet.jpg"
 ENEMY_CORPSE_SPECS = [
     ("gaunt",      56,  36),
     ("hormagaunt", 72,  46),
@@ -621,6 +622,37 @@ def compile_enemy_corpses_3x2(src_path):
     return out
 
 
+def compile_marine_dead_1x3(src_path, cell_size=84):
+    """Compile a 1x3 East-facing Space Marine death strip (stagger, fall, dead) into 8x3."""
+    w, h, raw = decode_rgb(src_path)
+    global BG_TOL
+    prev_tol = BG_TOL
+    BG_TOL = 28
+    try:
+        fg = border_flood_mask(w, h, raw)
+    finally:
+        BG_TOL = prev_tol
+
+    col_counts = [sum(fg[y * w + x] for y in range(h)) for x in range(w)]
+    sx1 = split_projection_valley(col_counts, int(w * 0.22), int(w * 0.44))
+    sx2 = split_projection_valley(col_counts, int(w * 0.56), int(w * 0.78))
+    boxes = [(0, sx1, 0, h), (sx1, sx2, 0, h), (sx2, w, 0, h)]
+
+    frame_infos = [
+        _extract_box_info(w, h, fg, b, f"marineDead_{ci}", min_keep_floor=18)
+        for ci, b in enumerate(boxes)
+    ]
+    max_any_dim = max(max(fi[4], fi[5]) for fi in frame_infos)
+    # Match live Ultramarine shoulder-to-shoulder torso scale (~35px, accounting for col 0 spark)
+    scale = min(41.0 / max(1, frame_infos[0][5]), (cell_size - 6) / max(1, max_any_dim))
+
+    east_cols = [
+        _downsample_box_to_cell(w, h, raw, fg, fi, cell_size, scale, "marineDead", ci)
+        for ci, fi in enumerate(frame_infos)
+    ]
+    return _build_8dir_sheet(east_cols, cell_size)
+
+
 def compile_marine_2x2(src_path, key, cell_size=84):
     """Compile a 2x2 East-facing marine firearm sheet (idle, fire, recoil, reload) into 8x6."""
     w, h, raw = decode_rgb(src_path)
@@ -883,6 +915,15 @@ def build():
             cb64 = base64.b64encode(cpng).decode("ascii")
             assets.append(("xeno_dead_" + etype, cell_size, 1, cb64, '["corpse"]'))
 
+    dead_marine_output = None
+    dpath = os.path.join(ROOT, "tools", "sprite-sources", MARINE_DEAD_SOURCE)
+    if os.path.exists(dpath):
+        dcell = 84
+        dpng, dsheet, dsw, dsh = compile_marine_dead_1x3(dpath, dcell)
+        db64 = base64.b64encode(dpng).decode("ascii")
+        assets.append(("marineDead", dcell, 3, db64, '["stagger", "fall", "dead"]'))
+        dead_marine_output = (dcell, dpng, dsheet, dsw, dsh)
+
     asset_lines = "\n".join(f'  "{k}": "data:image/png;base64,{d}",' for k, _, _, d, _ in assets)
     meta_lines = "\n".join(
         f"""  "{k}": {{
@@ -919,7 +960,7 @@ window.SPRITE_META = {{
 {meta_lines}
 }};
 """
-    return png_bytes, sheet, sheet_w, sheet_h, js_body, variant_outputs, enemy_outputs, corpse_outputs
+    return png_bytes, sheet, sheet_w, sheet_h, js_body, variant_outputs, enemy_outputs, corpse_outputs, dead_marine_output
 
 
 def write_preview(sheet, sw, sh, cell_size=CELL, out_path=OUT_PREVIEW):
@@ -952,7 +993,7 @@ def main():
     ap.add_argument("--check", action="store_true", help="fail if js/sprite-assets.js is out of date")
     args = ap.parse_args()
 
-    png_bytes, sheet, sw, sh, js_body, variant_outputs, enemy_outputs, corpse_outputs = build()
+    png_bytes, sheet, sw, sh, js_body, variant_outputs, enemy_outputs, corpse_outputs, dead_marine_output = build()
 
     if args.check:
         cur = open(OUT_JS).read() if os.path.exists(OUT_JS) else ""
@@ -997,6 +1038,13 @@ def main():
             print(f"  xeno_dead_{etype}: {csw}x{csh} ({cell_size}px cell)")
         write_preview(comb, comb_w, comb_h, cell_size=row_h,
                       out_path=os.path.join(ART_DIR, "enemy_corpses_8dir_preview.png"))
+    if dead_marine_output:
+        dcell, dpng, dsheet, dsw, dsh = dead_marine_output
+        with open(os.path.join(ART_DIR, "marine_dead_8dir_sheet.png"), "wb") as f:
+            f.write(dpng)
+        write_preview(dsheet, dsw, dsh, cell_size=dcell,
+                      out_path=os.path.join(ART_DIR, "marine_dead_8dir_preview.png"))
+        print(f"  marineDead: {dsw}x{dsh} ({dcell}px cell)")
     print(f"wrote {os.path.relpath(OUT_JS, ROOT)} ({sw}x{sh} PNG -> {len(png_bytes)/1024:.1f} KiB, {len(js_body)/1024:.1f} KiB JS)")
 
 

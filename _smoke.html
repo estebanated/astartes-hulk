@@ -2248,7 +2248,23 @@
     }
     g.corpses = savedCorpses;
 
-    return { keys, dims, marineDraws, marineMinPx, xenoDraws, corpseDraws };
+    let marineDeadDraws = 0;
+    if (g.renderer.sprites.marineDead) {
+      const deadTimes = [0.05, 0.20, 0.60];
+      p.dead = true; p.gibbed = false;
+      for (let dir = 0; dir < 8; dir++) {
+        for (let si = 0; si < deadTimes.length; si++) {
+          p.aim = dir * (Math.PI / 4);
+          p.deadTimer = deadTimes[si];
+          const px = drawMarineBox(112, { vx: 0, vy: 0 });
+          check('sprite.marineDead.d' + dir + '.s' + si, px > 0, px);
+          marineDeadDraws++;
+        }
+      }
+      p.dead = false; p.deadTimer = 0;
+    }
+
+    return { keys, dims, marineDraws, marineMinPx, xenoDraws, corpseDraws, marineDeadDraws };
   }
 
   /** Entering Deck 5's boss room seals & locks its bulkheads and locks on the Tyrant. */

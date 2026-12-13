@@ -2049,7 +2049,8 @@ class Renderer {
       ctx.globalAlpha = 1;
     }
 
-    const sprKey = p.weapon === 'sword' ? 'marineChainsword'
+    const sprKey = p.dead ? 'marineDead'
+      : p.weapon === 'sword' ? 'marineChainsword'
       : p.weapon === 'bolter' ? 'marineBolter'
       : p.weapon === 'melta' ? 'marineMelta' : null;
     const spr = sprKey && this.sprites && this.sprites[sprKey] && this.sprites[sprKey].ready
@@ -2061,24 +2062,26 @@ class Renderer {
 
     // shadow
     ctx.fillStyle = 'rgba(0,0,0,0.5)';
-    ctx.beginPath(); ctx.ellipse(0, 6, 13, 9, 0, 0, TAU); ctx.fill();
+    ctx.beginPath(); ctx.ellipse(0, 6, p.dead ? 17 : 13, p.dead ? 11 : 9, 0, 0, TAU); ctx.fill();
 
     // shoulder lamps pooling forward (always smooth along aim)
-    ctx.save();
-    ctx.rotate(p.aim);
-    ctx.globalCompositeOperation = 'lighter';
-    const cone = ctx.createLinearGradient(0, 0, 120, 0);
-    cone.addColorStop(0, 'rgba(160,200,255,0.13)');
-    cone.addColorStop(1, 'rgba(160,200,255,0)');
-    ctx.fillStyle = cone;
-    ctx.beginPath();
-    ctx.moveTo(6, -6); ctx.lineTo(120, -46); ctx.lineTo(120, 46); ctx.lineTo(6, 6);
-    ctx.closePath(); ctx.fill();
-    ctx.restore();
+    if (!p.dead) {
+      ctx.save();
+      ctx.rotate(p.aim);
+      ctx.globalCompositeOperation = 'lighter';
+      const cone = ctx.createLinearGradient(0, 0, 120, 0);
+      cone.addColorStop(0, 'rgba(160,200,255,0.13)');
+      cone.addColorStop(1, 'rgba(160,200,255,0)');
+      ctx.fillStyle = cone;
+      ctx.beginPath();
+      ctx.moveTo(6, -6); ctx.lineTo(120, -46); ctx.lineTo(120, 46); ctx.lineTo(6, 6);
+      ctx.closePath(); ctx.fill();
+      ctx.restore();
+    }
 
     if (spr) {
       let aimAng = p.aim;
-      if (p.weapon === 'sword' && p.dash > 0 && p.dashSpin) {
+      if (!p.dead && p.weapon === 'sword' && p.dash > 0 && p.dashSpin) {
         const frac = 1 - U.clamp01(p.dash / PLAYER.dashTime);
         aimAng = p.dashDir + frac * TAU;
       }
@@ -2086,7 +2089,9 @@ class Renderer {
       const walkSeq = [1, 0, 2, 0];
 
       let col = 0;
-      if (p.weapon === 'sword') {
+      if (p.dead) {
+        col = p.deadTimer < 0.14 ? 0 : (p.deadTimer < 0.30 ? 1 : 2);
+      } else if (p.weapon === 'sword') {
         if (p.swing > 0) {
           const total = PLAYER.swingWind + PLAYER.swingActive + PLAYER.swingRec;
           const t = 1 - p.swing / total;
@@ -2114,21 +2119,21 @@ class Renderer {
 
       const m = spr.meta;
       const ds = m.drawSize || m.cellW;
-      const srcImg = (inv && spr.flash) ? spr.flash : spr.img;
+      const srcImg = (!p.dead && inv && spr.flash) ? spr.flash : spr.img;
       const prevSmooth = ctx.imageSmoothingEnabled;
       ctx.imageSmoothingEnabled = false;
       ctx.drawImage(srcImg, col * m.cellW, row * m.cellH, m.cellW, m.cellH,
         Math.round(-ds / 2), Math.round(-ds / 2), ds, ds);
       ctx.imageSmoothingEnabled = prevSmooth;
 
-      if (p.bloodStage > 0) {
+      if (!p.dead && p.bloodStage > 0) {
         ctx.save();
         ctx.rotate(row * (Math.PI / 4));
         this.drawPlayerBlood(ctx, p);
         ctx.restore();
       }
 
-      if (p.weapon === 'bolter' && p.muzzle > 0) {
+      if (!p.dead && p.weapon === 'bolter' && p.muzzle > 0) {
         const k = p.muzzle / 0.055;
         ctx.save();
         ctx.rotate(p.aim);
@@ -2137,7 +2142,7 @@ class Renderer {
         ctx.globalAlpha = k * 0.55;
         ctx.beginPath(); ctx.arc(28, 0, 12 * k, 0, TAU); ctx.fill();
         ctx.restore();
-      } else if (p.weapon === 'melta') {
+      } else if (!p.dead && p.weapon === 'melta') {
         const k = U.clamp01(Math.max(p.meltaFlash > 0 ? p.meltaFlash / 0.16 : 0, 0.24));
         ctx.save();
         ctx.rotate(p.aim);
