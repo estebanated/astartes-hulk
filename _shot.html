@@ -36,6 +36,7 @@
 <script>window.__shotErr=function(m){try{var p=document.createElement("pre");p.id="err";p.textContent=String(m);document.body.appendChild(p);}catch(e){}};window.addEventListener("error",function(e){window.__shotErr(e.message+" @"+e.lineno+":"+e.colno);});</script>
 <script src="js/utils.js"></script>
 <script src="js/audio-assets.js"></script>
+<script src="js/sprite-assets.js"></script>
 <script src="js/audio.js"></script>
 <script src="js/levels.js"></script>
 <script src="js/entities.js"></script>
@@ -259,8 +260,14 @@
     document.body.appendChild(p);
   }
 
-  // a deterministic still for the play view
-  if (screen === 'play') g.renderer.frame(g, 1 / 60);
+  // a deterministic still for the play view (wait briefly for sprite Image decode if needed)
+  if (screen === 'play') {
+    g.renderer.frame(g, 1 / 60);
+    const spr = g.renderer.sprites && g.renderer.sprites.marineChainsword;
+    if (spr && !spr.ready && spr.img) {
+      spr.img.addEventListener('load', () => g.renderer.frame(g, 1 / 60), { once: true });
+    }
+  }
 
   // magnification for inspecting fine chrome (#zoom=3 blows up the crest)
   if (q.zoom) {

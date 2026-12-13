@@ -23,6 +23,7 @@
 <script>window.__SMOKE__ = true;</script>
 <script src="js/utils.js"></script>
 <script src="js/audio-assets.js"></script>
+<script src="js/sprite-assets.js"></script>
 <script src="js/audio.js"></script>
 <script src="js/levels.js"></script>
 <script src="js/entities.js"></script>
@@ -41,6 +42,27 @@
 (function () {
   const errors = [];
   const log = [];
+  let assertions = 0;
+  function check(name, cond, detail) {
+    assertions++;
+    if (!cond) {
+      errors.push('assert failed [' + name + ']' + (detail !== undefined ? ': ' + detail : ''));
+    }
+    return !!cond;
+  }
+  function saveSnapshot() {
+    let raw = null;
+    try { raw = localStorage.getItem(UI.SAVE_KEY); } catch (e) { /* ignore */ }
+    return { save: JSON.stringify(UI.save), raw };
+  }
+  function restoreSnapshot(snap) {
+    if (!snap) return;
+    try { UI.save = JSON.parse(snap.save); } catch (e) { /* ignore */ }
+    try {
+      if (snap.raw === null) localStorage.removeItem(UI.SAVE_KEY);
+      else localStorage.setItem(UI.SAVE_KEY, snap.raw);
+    } catch (e) { /* ignore */ }
+  }
   window.addEventListener('error', (e) => errors.push('window.error: ' + (e.message || e)));
   window.addEventListener('unhandledrejection', (e) => errors.push('rejection: ' + (e.reason && e.reason.message || e.reason)));
   const realError = console.error;
@@ -173,6 +195,8 @@
       particlesAlive: g.fx.parts.filter((p) => p.life > 0).length,
     };
     log.push(Object.assign({ level: i + 1, name: L.name, before, after }));
+    check('level' + (i + 1) + '.valid', before.xenos > 0 && before.openTiles > 0 &&
+      (after.state === 'play' || after.state === 'dead' || after.state === 'clear'), after.state);
     return after;
   }
 
@@ -214,6 +238,7 @@
   function solo(i) {
     const g = window.GAME;
     g.startLevel(i || 0);
+    if (g._clearTimer) { clearTimeout(g._clearTimer); g._clearTimer = null; }
     g.xenos.length = 0;
     g.projs.length = 0;
     g.nests.forEach((n) => { n.dead = true; });
@@ -607,17 +632,17 @@
       const px = (p.x / TILE) | 0, py = (p.y / TILE) | 0;
       const seen = new Set([py * L.w + px]);
       const q = [py * L.w + px];
+      const dirs = [[1, 0], [-1, 0], [0, 1], [0, -1]];
       while (q.length) {
         const c = q.shift();
         const cx = c % L.w, cy = (c / L.w) | 0;
-        for (let dy = -2; dy <= 2; dy++) for (let dx = -2; dx <= 2; dx++) {
-          if (dx === 0 && dy === 0) continue;
-          const nx = cx + dx, ny = cy + dy;
+        for (let k = 0; k < 4; k++) {
+          const nx = cx + dirs[k][0], ny = cy + dirs[k][1];
           if (nx < 0 || ny < 0 || nx >= L.w || ny >= L.h) continue;
           const ni = ny * L.w + nx;
           if (seen.has(ni)) continue;
           const t = L.tiles[ni];
-          if (t === T_WALL || t === T_VOID) continue;
+          if (t === T_WALL || t === T_WALL_D || t === T_VOID || t === T_NEST) continue;
           seen.add(ni); q.push(ni);
         }
       }
@@ -785,7 +810,10 @@
             g.tiles[y * w + x - 1] === T_WALL) { tx = x; ty = y; break; }
       }
     }
-    if (tx < 0) return { error: 'no wall tile found' };
+    if (tx < 0) {
+      check('wall.found', false, 'no wall tile found');
+      return { error: 'no wall tile found' };
+    }
 
     const px = tx * TILE + 16, py = ty * TILE + 16;
     const solidBefore = Physics.solidAt(g, px, py);
@@ -1864,6 +1892,7 @@
       g.nestScream({ x: p.x, y: p.y, r: 19 });
     } catch (e) {
       threw = e.message;
+      check('nestScream.noThrow', false, e.message);
     }
     Physics.los = realLos;
 
@@ -2049,6 +2078,486 @@
     };
   }
 
+  /** Every entry in SPRITE_ASSETS must decode, build a flash sheet, and draw cleanly across 8 dirs & all states. */
+  async function spriteBankAndRenderTest() {
+    const g = solo(0);
+    const hasBank = typeof window.SPRITE_ASSETS === 'object' && !!window.SPRITE_ASSETS;
+    const hasMeta = typeof window.SPRITE_META === 'object' && !!window.SPRITE_META;
+    check('sprite.assets', hasBank && !!window.SPRITE_ASSETS.marineChainsword);
+    check('sprite.meta', hasMeta && !!window.SPRITE_META.marineChainsword);
+    if (!hasBank || !hasMeta) return { ok: false };
+
+    const keys = Object.keys(window.SPRITE_ASSETS);
+    const deadline = Date.now() + 2000;
+    while (Date.now() < deadline) {
+      if (keys.every((k) => g.renderer.sprites[k] && g.renderer.sprites[k].ready && g.renderer.sprites[k].flash)) break;
+      await new Promise((r) => setTimeout(r, 20));
+    }
+
+    const dims = {};
+    for (let i = 0; i < keys.length; i++) {
+      const k = keys[i];
+      const meta = window.SPRITE_META[k];
+      const entry = g.renderer.sprites[k];
+      check('sprite.' + k + '.meta', !!meta);
+      check('sprite.' + k + '.ready', !!(entry && entry.ready && entry.flash));
+      if (meta && entry && entry.ready) {
+        check('sprite.' + k + '.natSize',
+          entry.img.naturalWidth === meta.cellW * meta.cols &&
+          entry.img.naturalHeight === meta.cellH * meta.rows,
+          entry.img.naturalWidth + 'x' + entry.img.naturalHeight);
+        if (entry.flash) {
+          check('sprite.' + k + '.flashSize',
+            entry.flash.width === entry.img.naturalWidth &&
+            entry.flash.height === entry.img.naturalHeight);
+        }
+        dims[k] = entry.img.naturalWidth + 'x' + entry.img.naturalHeight;
+      }
+    }
+
+    const ctx = g.renderer.ctx;
+    const countAlpha = (box) => {
+      const r = box >> 1;
+      const d = ctx.getImageData(640 - r, 360 - r, box, box).data;
+      let n = 0;
+      for (let i = 3; i < d.length; i += 4) if (d[i] > 0) n++;
+      return n;
+    };
+
+    const p = g.player;
+    p.weapon = 'sword';
+    p.owned.sword = true;
+    const pStates = [
+      { vx: 0, vy: 0, swing: 0, invuln: 0 },
+      { vx: 120, vy: 0, swing: 0, invuln: 0 },
+      { vx: 0, vy: 0, swing: 0.27, invuln: 0 },
+      { vx: 0, vy: 0, swing: 0.16, invuln: 0 },
+      { vx: 0, vy: 0, swing: 0.04, invuln: 0 },
+      { vx: 0, vy: 0, swing: 0, invuln: 0.02 },
+    ];
+    let marineDraws = 0, marineMinPx = Infinity;
+    for (let dir = 0; dir < 8; dir++) {
+      const a = dir * (Math.PI / 4);
+      for (let si = 0; si < pStates.length; si++) {
+        const st = pStates[si];
+        p.aim = a;
+        p.vx = st.vx; p.vy = st.vy; p.swing = st.swing; p.invuln = st.invuln;
+        ctx.save();
+        ctx.setTransform(1, 0, 0, 1, 0, 0);
+        ctx.clearRect(580, 300, 120, 120);
+        ctx.translate(640 - p.x, 360 - p.y);
+        g.renderer.drawPlayer(g);
+        ctx.restore();
+        const px = countAlpha(96);
+        if (px < marineMinPx) marineMinPx = px;
+        check('sprite.marine.d' + dir + '.s' + si, px > 0, px);
+        marineDraws++;
+      }
+    }
+
+    let xenoDraws = 0;
+    for (let i = 0; i < keys.length; i++) {
+      const m = /^xeno_(.+)$/.exec(keys[i]);
+      if (!m) continue;
+      const type = m[1];
+      const meta = window.SPRITE_META[keys[i]];
+      const box = Math.min(360, Math.max(80, (meta.drawSize || 72) + 24));
+      const x = g.spawnXeno(type, p.x + 60, p.y, false);
+      if (!check('sprite.spawn.' + type, !!x)) continue;
+      x.birth = 0;
+      const xStates = [
+        { vx: 0, vy: 0, attackAnim: 0, hurtFlash: 0 },
+        { vx: 100, vy: 0, attackAnim: 0, hurtFlash: 0 },
+        { vx: 0, vy: 0, attackAnim: 0.25, hurtFlash: 0 },
+        { vx: 0, vy: 0, attackAnim: 0, hurtFlash: 1 },
+      ];
+      for (let dir = 0; dir < 8; dir++) {
+        for (let si = 0; si < xStates.length; si++) {
+          const st = xStates[si];
+          x.facing = dir * (Math.PI / 4);
+          x.vx = st.vx; x.vy = st.vy;
+          if ('attackAnim' in x) x.attackAnim = st.attackAnim;
+          x.hurtFlash = st.hurtFlash;
+          ctx.save();
+          ctx.setTransform(1, 0, 0, 1, 0, 0);
+          ctx.clearRect(640 - (box >> 1), 360 - (box >> 1), box, box);
+          ctx.translate(640 - x.x, 360 - x.y);
+          g.renderer.drawXeno(ctx, g, x);
+          ctx.restore();
+          const px = countAlpha(box);
+          check('sprite.' + type + '.d' + dir + '.s' + si, px > 0, px);
+          xenoDraws++;
+        }
+      }
+    }
+
+    return { keys, dims, marineDraws, marineMinPx, xenoDraws };
+  }
+
+  /** Entering Deck 5's boss room seals & locks its bulkheads and locks on the Tyrant. */
+  function arenaSealTest() {
+    const g = window.GAME;
+    for (let i = 0; i < 4; i++) {
+      g.startLevel(i);
+      check('arena.noneOnDeck' + (i + 1), g.arena === null);
+    }
+    g.startLevel(4);
+    check('arena.deck5Exists', !!g.arena && !g.arenaLive && !!g.boss);
+    if (!g.arena) return { ok: false };
+
+    g.player.invuln = 99;
+    g.player.x = (g.arena.x0 + g.arena.x1) / 2;
+    g.player.y = (g.arena.y0 + g.arena.y1) / 2;
+    g.updateArena(1 / 60);
+
+    const sealed = g.arenaLive === true && !!(g.boss && g.boss.lockedOn) && g.arenaIntro > 0;
+    const lockedDoors = g.doors.filter((d) => d.locked);
+    const allShut = lockedDoors.length > 0 && lockedDoors.every((d) => !d.open);
+    const openAttempt = lockedDoors.length ? lockedDoors[0].setOpen(g, true) : true;
+    const stayedLocked = openAttempt === false && !lockedDoors[0].open;
+
+    g.updateArena(3.2);
+    const introEnded = g.arenaIntro <= 0;
+
+    check('arena.sealed', sealed);
+    check('arena.lockedDoors', allShut, lockedDoors.length);
+    check('arena.stayedLocked', stayedLocked);
+    check('arena.introEnded', introEnded);
+    return { sealed, lockedCount: lockedDoors.length, stayedLocked, introEnded };
+  }
+
+  /** Warriors spit warp spines that chip 0.5 armor, obey i-frames, and stop on walls without chipping them. */
+  function spineProjectileTest() {
+    const g = solo(0);
+    const p = g.player;
+    const ptx = (p.x / TILE) | 0, pty = (p.y / TILE) | 0;
+    for (let dx = 0; dx <= 9; dx++) {
+      for (let dy = -1; dy <= 1; dy++) g.setTile(ptx + dx, pty + dy, T_FLOOR);
+    }
+    p.x = ptx * TILE + 16; p.y = pty * TILE + 16;
+    p.armor = 2; p.invuln = 0;
+
+    const w = g.spawnXeno('warrior', p.x + 140, p.y, false);
+    w.birth = 0; w.state = 'hunt'; w.fireCd = 0; w.facing = Math.PI;
+    w.target.x = p.x; w.target.y = p.y;
+    w.update(1 / 60, g);
+
+    const fired = g.projs.length >= 1 && g.projs[0].kind === 'spine' && !g.projs[0].friendly;
+    for (let f = 0; f < 60 && p.armor === 2; f++) {
+      for (let i = g.projs.length - 1; i >= 0; i--) {
+        g.projs[i].update(1 / 60, g);
+        if (g.projs[i].dead) g.projs.splice(i, 1);
+      }
+    }
+    const halfPlate = p.armor === 1.5 && p.invuln > 0;
+
+    // Second spine during i-frames must not deal damage.
+    const s2 = new Proj(p.x + 10, p.y, -340, 0, false, 'spine', w);
+    g.projs.push(s2);
+    for (let f = 0; f < 5 && !s2.dead; f++) s2.update(1 / 60, g);
+    const iframeSafe = p.armor === 1.5;
+
+    // Hostile spine stops on bulkhead without scabbing it.
+    g.setTile(ptx + 3, pty, T_WALL);
+    const sw = new Proj((ptx + 1) * TILE + 16, pty * TILE + 16, 340, 0, false, 'spine', w);
+    for (let f = 0; f < 30 && !sw.dead; f++) sw.update(1 / 60, g);
+    const wallBlocked = sw.dead && sw.x <= (ptx + 3) * TILE + 16 &&
+      g.tiles[pty * g.w + (ptx + 3)] === T_WALL;
+
+    check('spine.fired', fired);
+    check('spine.halfPlate', halfPlate, p.armor);
+    check('spine.iframeSafe', iframeSafe, p.armor);
+    check('spine.wallBlocked', wallBlocked);
+    return { fired, halfPlate, iframeSafe, wallBlocked };
+  }
+
+  /** Carnifex bellows spawn 2 valid gaunts and reset roar cooldown. */
+  function carnifexBellowTest() {
+    const g = solo(0);
+    const p = g.player;
+    const ptx = (p.x / TILE) | 0, pty = (p.y / TILE) | 0;
+    for (let dx = -2; dx <= 6; dx++) {
+      for (let dy = -2; dy <= 2; dy++) g.setTile(ptx + dx, pty + dy, T_FLOOR);
+    }
+    const c = g.spawnXeno('carnifex', p.x + 120, p.y, false);
+    c.birth = 0; c.state = 'hunt'; c.lockedOn = true; c.roarCd = 0;
+    c.target.x = p.x; c.target.y = p.y;
+    c.update(1 / 60, g);
+
+    const gaunts = g.xenos.filter((x) => x.type === 'gaunt');
+    const twoGaunts = gaunts.length === 2;
+    const validPos = gaunts.every((x) => !Physics.solidAt(g, x.x, x.y));
+    const resetCd = c.roarCd >= 8;
+
+    check('bellow.twoGaunts', twoGaunts, gaunts.length);
+    check('bellow.validPos', validPos);
+    check('bellow.resetCd', resetCd, c.roarCd);
+    return { count: gaunts.length, validPos, roarCd: +c.roarCd.toFixed(2) };
+  }
+
+  /** Hunting xenos break closed doors in their path. */
+  function xenoDoorSmashTest() {
+    const g = solo(0);
+    const d = g.doors.find((x) => !x.broken);
+    check('xenoDoor.found', !!d);
+    if (!d) return { ok: false };
+
+    d.setOpen(g, false, true);
+    d.hp = 3;
+    const open = (t) => t === T_FLOOR || t === T_GRATE || t === T_RUBBLE;
+    const adj = [[1, 0], [-1, 0], [0, 1], [0, -1]].find(([dx, dy]) =>
+      open(g.tiles[(d.ty + dy) * g.w + (d.tx + dx)]));
+    check('xenoDoor.openSide', !!adj);
+    if (!adj) return { ok: false };
+
+    const gx = d.x + adj[0] * 22, gy = d.y + adj[1] * 22;
+    const face = Math.atan2(d.y - gy, d.x - gx);
+    g.player.x = d.x - adj[0] * 64; g.player.y = d.y - adj[1] * 64;
+    g.player.invuln = 999;
+
+    const x = g.spawnXeno('gaunt', gx, gy, false);
+    x.birth = 0; x.state = 'hunt'; x.lockedOn = true; x.facing = face;
+    for (let f = 0; f < 60 && !d.broken; f++) {
+      x.facing = face;
+      x.update(1 / 60, g);
+    }
+
+    const smashed = d.broken === true && !d.solid &&
+      g.tiles[d.ty * g.w + d.tx] === (g.baseFloor || T_FLOOR);
+    check('xenoDoor.smashed', smashed, 'hp=' + d.hp + ' broken=' + d.broken);
+    return { smashed, hp: +d.hp.toFixed(2) };
+  }
+
+  /** Hull breaches spawn far from the marine, obey spawnCap, and halt once chimneys die. */
+  function breachWaveTest() {
+    const g = window.GAME;
+    if (g._clearTimer) { clearTimeout(g._clearTimer); g._clearTimer = null; }
+    g.startLevel(1);
+    const real = g.renderer.frame;
+    g.renderer.frame = function () {};
+    let farValid = false, countOk = false, capRespected = false, stoppedWhenClean = false;
+    let maxDist = 0, minDist = Infinity;
+    try {
+      g.xenos.length = 0;
+      g.player.invuln = 99;
+      g.breachTimer = 0.001;
+      g.keys = Object.create(null); g.pressed = Object.create(null); g.mouseLeft = false;
+      g.step(1 / 60);
+
+      countOk = g.xenos.length === g.level.breach.count;
+      farValid = g.xenos.length > 0 && g.xenos.every((x) => {
+        const d = U.dist(g.player.x, g.player.y, x.x, x.y);
+        if (d < minDist) minDist = d;
+        if (d > maxDist) maxDist = d;
+        return d >= 320 && !Physics.solidAt(g, x.x, x.y);
+      });
+
+      while (g.liveXenos() < g.spawnCap) g.spawnXeno('gaunt', g.player.x + 64, g.player.y, false);
+      const atCap = g.liveXenos();
+      g.breachTimer = 0.001;
+      g.step(1 / 60);
+      capRespected = g.liveXenos() === atCap;
+
+      g.nests.forEach((n) => { n.dead = true; });
+      g.xenos.length = 0;
+      g.breachTimer = 0.001;
+      g.step(1 / 60);
+      stoppedWhenClean = g.liveXenos() === 0;
+    } finally {
+      g.renderer.frame = real;
+    }
+
+    check('breach.countOk', countOk);
+    check('breach.farValid', farValid, 'minDist=' + Math.round(minDist));
+    check('breach.capRespected', capRespected);
+    check('breach.stoppedWhenClean', stoppedWhenClean);
+    return { countOk, farValid, minDist: Math.round(minDist), capRespected, stoppedWhenClean };
+  }
+
+  /** Melta reload, mid-reload weapon switch, dry-fire, unowned weapon guard, and flak armor cap. */
+  function reloadAndSwitchTest() {
+    const g = solo(0);
+    const p = g.player;
+    p.invuln = 999;
+
+    // 1 · Melta reload
+    p.owned.melta = true;
+    p.setWeapon('melta');
+    p.meltaMag = 1; p.meltaReserve = 5; p.reload = 0;
+    g.pressed.reload = true;
+    g.step(1 / 60);
+    const meltaStarted = p.reload > 0 && p.reloadWeapon === 'melta';
+    for (let i = 0; i < 120; i++) {
+      g.keys = Object.create(null); g.pressed = Object.create(null); p.invuln = 999;
+      g.step(1 / 60);
+    }
+    const meltaDone = p.meltaMag === PLAYER.meltaMagSize && p.meltaReserve === 5 - (PLAYER.meltaMagSize - 1);
+
+    // 2 · Switch mid-reload finishes cleanly without losing ammo or locking up
+    p.owned.bolter = true;
+    p.setWeapon('bolter');
+    p.mag = 2; p.reserve = 10; p.reload = 0;
+    g.pressed.reload = true;
+    g.step(1 / 60);
+    for (let i = 0; i < 5; i++) { g.pressed = Object.create(null); g.step(1 / 60); }
+    g.pendingSwitch = 'sword';
+    for (let i = 0; i < 70; i++) { g.pressed = Object.create(null); g.step(1 / 60); }
+    const switchKept = p.weapon === 'sword' && p.mag === PLAYER.magSize && p.reserve === 4 && p.reload <= 0;
+
+    // 3 · Auto-reload when empty with reserve vs dry-fire when empty with no reserve
+    p.setWeapon('bolter');
+    p.mag = 0; p.reserve = 4; p.reload = 0; p.shootCd = 0;
+    g.mouseLeft = true;
+    g.step(1 / 60);
+    const autoReload = p.reload > 0 && p.reloadWeapon === 'bolter';
+    g.mouseLeft = false;
+
+    p.mag = 0; p.reserve = 0; p.reload = 0; p.shootCd = 0;
+    g.mouseLeft = true;
+    g.step(1 / 60);
+    const dryFire = p.reload === 0 && p.shootCd > 0;
+    g.mouseLeft = false;
+
+    // 4 · Unowned slot switch is ignored
+    p.owned.melta = false;
+    p.setWeapon('sword');
+    g.pendingSwitch = 'melta';
+    g.step(1 / 60);
+    const unownedIgnored = p.weapon === 'sword';
+
+    // 5 · Flak caps armor at maxArmor while still scrubbing blood
+    p.armor = PLAYER.maxArmor;
+    p.addBlood(8);
+    p.collect(new Pickup('flak', p.x, p.y), g);
+    const flakCapped = p.armor === PLAYER.maxArmor && p.bloodStage === 0;
+
+    check('reloadSwitch.melta', meltaStarted && meltaDone);
+    check('reloadSwitch.midSwitch', switchKept);
+    check('reloadSwitch.autoDry', autoReload && dryFire);
+    check('reloadSwitch.unownedIgnored', unownedIgnored);
+    check('reloadSwitch.flakCap', flakCapped);
+    return { meltaStarted, meltaDone, switchKept, autoReload, dryFire, unownedIgnored, flakCapped };
+  }
+
+  /** Flow-field routes around walls, never cuts diagonal corners, and repaths when tiles breach. */
+  function flowFieldTest() {
+    const g = solo(0);
+    const ox = 6, oy = 4;
+    const clearRoom = () => {
+      for (let y = oy - 2; y <= oy + 2; y++) {
+        for (let x = ox; x <= ox + 4; x++) g.setTile(x, y, T_FLOOR);
+      }
+      g.player.x = ox * TILE + 16;
+      g.player.y = oy * TILE + 16;
+    };
+    clearRoom();
+    for (let dy = -1; dy <= 1; dy++) g.setTile(ox + 1, oy + dy, T_WALL);
+    g.computeFlow();
+
+    const behindIdx = oy * g.w + (ox + 2);
+    const distDetour = g.flowDist[behindIdx];
+    const dir = g.flowAt((ox + 2) * TILE + 16, oy * TILE + 16);
+    const routesAround = distDetour > 2 && !!dir && Math.abs(dir.y) > 0.1;
+
+    // Diagonal corner cutting guard
+    clearRoom();
+    g.setTile(ox + 1, oy, T_WALL);
+    g.setTile(ox, oy + 1, T_WALL);
+    g.computeFlow();
+    const diagIdx = (oy + 1) * g.w + (ox + 1);
+    const noCornerCut = g.flowDist[diagIdx] !== 1;
+
+    // Melt wall -> immediate flowTimer = 0 + direct path
+    clearRoom();
+    for (let dy = -1; dy <= 1; dy++) g.setTile(ox + 1, oy + dy, T_WALL);
+    g.flowTimer = 0.2;
+    g.setTile(ox + 1, oy, T_RUBBLE);
+    const timerReset = g.flowTimer === 0;
+    g.computeFlow();
+    const directDist = g.flowDist[behindIdx];
+
+    check('flow.routesAround', routesAround, distDetour);
+    check('flow.noCornerCut', noCornerCut, g.flowDist[diagIdx]);
+    check('flow.timerReset', timerReset);
+    check('flow.breachDirect', directDist === 2, directDist);
+    return { distDetour, dir, noCornerCut, timerReset, directDist };
+  }
+
+  /** Pause freezes game time, entities, and slowmo; blur clears stuck inputs. */
+  function pauseAndBlurTest() {
+    const g = window.GAME;
+    if (g._clearTimer) { clearTimeout(g._clearTimer); g._clearTimer = null; }
+    g.startLevel(0);
+    g.slowmo = 4;
+    const x = g.xenos[0];
+    x.birth = 0; x.state = 'hunt'; x.vx = 60;
+    g.togglePause();
+    const paused = g.state === 'paused' && UI.isOpen();
+    const t0 = g.time, px0 = g.player.x, xx0 = x.x, sm0 = g.slowmo;
+    for (let f = 0; f < 30; f++) {
+      g.keys.right = true;
+      g.step(1 / 60);
+    }
+    const frozen = g.time === t0 && g.player.x === px0 && x.x === xx0 && g.slowmo === sm0;
+    g.togglePause();
+    const resumed = g.state === 'play' && !UI.isOpen();
+
+    g.keys.right = true; g.mouseLeft = true; g.mouseRight = true;
+    window.dispatchEvent(new Event('blur'));
+    const blurCleared = !g.keys.right && !g.mouseLeft && !g.mouseRight;
+
+    check('pause.paused', paused);
+    check('pause.frozen', frozen);
+    check('pause.resumed', resumed);
+    check('pause.blurCleared', blurCleared);
+    return { paused, frozen, resumed, blurCleared };
+  }
+
+  /** Rank cutoffs (S+..C), corrupt-save tolerance, and _clearTimer cancellation on restart. */
+  async function clearTimerAndRankTest() {
+    const g = window.GAME;
+    const ranks = {};
+    const par = LEVELS[0].par;
+    const cases = [
+      ['S+', par * 0.45, 14],
+      ['S',  par * 0.70, 2],
+      ['A',  par * 0.95, 2],
+      ['B',  par * 1.15, 2],
+      ['C',  par * 1.60, 2],
+    ];
+    for (let i = 0; i < cases.length; i++) {
+      const [want, t, combo] = cases[i];
+      UI.save = { unlocked: 0, best: {}, cleared: {} };
+      g.startLevel(0);
+      g.time = t;
+      g.bestCombo = combo;
+      g.score = 1000;
+      g.levelClear();
+      if (g._clearTimer) { clearTimeout(g._clearTimer); g._clearTimer = null; }
+      ranks[want] = UI.save.best[0] && UI.save.best[0].rank;
+      check('rank.' + want, ranks[want] === want, ranks[want]);
+      if (want === 'S+') check('rank.unlockNext', UI.save.unlocked === 1, UI.save.unlocked);
+    }
+
+    // Corrupt localStorage JSON must not throw in UI.load()
+    let loadOk = true;
+    try {
+      localStorage.setItem(UI.SAVE_KEY, '{not-valid-json');
+      UI.load();
+    } catch (e) { loadOk = false; }
+    check('rank.corruptSaveSafe', loadOk);
+
+    // Restarting before the 900 ms debrief timeout cancels _clearTimer
+    g.startLevel(0);
+    g.levelClear();
+    g.restart();
+    await new Promise((r) => setTimeout(r, 980));
+    const timerCancelled = g.state === 'play' && !UI.isOpen();
+    check('rank.clearTimerCancelled', timerCancelled);
+
+    return { ranks, loadOk, timerCancelled };
+  }
+
   /** Deck 4 opens with the melta in the entry vault and a canister halfway. */
   window.addEventListener('load', () => {
     // Kill the game's own animation loop: under --virtual-time-budget it
@@ -2057,66 +2566,251 @@
 
     setTimeout(async () => {
       const t0 = performance.now();
+      const snap = saveSnapshot();
       let html = '<h1>SMOKE</h1>';
       try {
         const walk = walkabilityTest();
+        check('walkability', walk.length === 0, walk.join('; '));
         log.push({ walkability: walk.length ? walk : 'all spawns reachable' });
+
         for (let i = 0; i < LEVELS.length; i++) levelTest(i);
-        log.push({ death: deathTest() });
-        log.push({ clear: clearTest() });
-        log.push({ nestPurge: nestPurgeTest() });
-        log.push({ ttk: [ttk('gaunt', 'sword'), ttk('hormagaunt', 'sword'), ttk('warrior', 'sword'),
-                         ttk('warrior', 'melta'), ttk('carnifex', 'sword'), ttk('carnifex', 'bolter'),
-                         ttk('tyrant', 'melta'), ttk('tyrant', 'sword')] });
-        log.push({ melta: meltaTest() });
-        log.push({ pierce: pierceTest() });
-        log.push({ boss: bossTest() });
-        log.push({ boltSplash: boltSplashTest() });
-        log.push({ door: doorTest() });
-        log.push({ doorPaint: doorPaintTest() });
-        log.push({ nestSpawn: nestSpawnTest() });
-        log.push({ contactDeath: contactDeathTest() });
-        log.push({ levelSelect: levelSelectTest() });
+
+        const death = deathTest();
+        check('death', death.died && death.overlayShown && death.restarted);
+        log.push({ death });
+
+        const clear = clearTest();
+        check('clear', clear === true);
+        log.push({ clear });
+
+        const nestPurge = nestPurgeTest();
+        check('nestPurge', nestPurge.purge && nestPurge.ended);
+        log.push({ nestPurge });
+
+        const ttkRes = [ttk('gaunt', 'sword'), ttk('hormagaunt', 'sword'), ttk('warrior', 'sword'),
+                        ttk('warrior', 'melta'), ttk('carnifex', 'sword'), ttk('carnifex', 'bolter'),
+                        ttk('tyrant', 'melta'), ttk('tyrant', 'sword')];
+        for (let i = 0; i < ttkRes.length; i++) {
+          check('ttk.' + ttkRes[i].type + '.' + ttkRes[i].weapon, ttkRes[i].dead && ttkRes[i].frames < 600);
+        }
+        log.push({ ttk: ttkRes });
+
+        const melta = meltaTest();
+        check('melta', melta.killedInBeam === 4 && melta.spared && melta.spent);
+        log.push({ melta });
+
+        const pierce = pierceTest();
+        check('pierce', pierce.thinPierced && pierce.thinRubble && pierce.thinWalkable && pierce.thickBlocked);
+        log.push({ pierce });
+
+        const boss = bossTest();
+        check('boss', !!boss.info && boss.gatedWhileAlive && boss.clearedAfterBoss);
+        log.push({ boss });
+
+        const boltSplash = boltSplashTest();
+        check('boltSplash', boltSplash.killed === 3);
+        log.push({ boltSplash });
+
+        const door = doorTest();
+        check('door', door.passableOpen && door.solidClosed && door.broken && door.fullyOpen && door.fullyClosed);
+        log.push({ door });
+
+        const doorPaint = doorPaintTest();
+        check('doorPaint', doorPaint.closedLeaf > 0 && doorPaint.clearOpening);
+        log.push({ doorPaint });
+
+        const nestSpawn = nestSpawnTest();
+        check('nestSpawn', nestSpawn.spawned > 0);
+        log.push({ nestSpawn });
+
+        const contactDeath = contactDeathTest();
+        check('contactDeath', contactDeath.died);
+        log.push({ contactDeath });
+
+        const levelSelect = levelSelectTest();
+        check('levelSelect', levelSelect.clickSelectsOnly && levelSelect.enterStarts &&
+          levelSelect.dblStarts && levelSelect.escBacks && levelSelect.briefOpens);
+        log.push({ levelSelect });
+
         log.push({ revEdge: revEdgeTest() });
         log.push({ fluid: fluidTest() });
         log.push({ nestCap: nestCapTest() });
         log.push({ autoAim: autoAimTest() });
-        log.push({ wall: wallTest() });
-        log.push({ swordChip: swordChipTest() });
-        log.push({ swordHitbox: swordHitboxTest() });
-        log.push({ stun: stunTest() });
-        log.push({ dashBoost: dashBoostTest() });
-        log.push({ shoveWall: shoveWallTest() });
-        log.push({ flank: flankTest() });
-        log.push({ armour: armourTest() });
-        log.push({ dashStrike: dashStrikeTest() });
-        log.push({ finalBoss: finalBossTest() });
-        log.push({ loadout: loadoutTest() });
-        log.push({ gib: gibTest() });
-        log.push({ remains: remainsTest() });
-        log.push({ bloodScale: bloodScaleTest() });
-        log.push({ chargeClash: chargeClashTest() });
-        log.push({ nestScream: nestScreamTest() });
-        log.push({ vent: ventTest() });
-        log.push({ ventDrop: ventDropTest() });
-        log.push({ dashBurst: dashBurstTest() });
-        log.push({ dashSpin: dashSpinTest() });
-        log.push({ pickupSpin: pickupSpinTest() });
-        log.push({ blood: bloodTest() });
-        log.push({ pounce: pounceTest() });
-        log.push({ wallSplat: wallSplatTest() });
-        log.push({ reloadSlowmo: reloadSlowmoTest() });
-        log.push({ pad: padTest() });
-        log.push({ padLate: padLateTest() });
-        log.push({ padAim: padAimTest() });
-        log.push({ padMenu: padMenuTest() });
-        log.push({ padRaw: padRawTest() });
-        log.push({ padHat: padHatTest() });
-        log.push({ padCalibrate: padCalibrateTest() });
-        log.push({ padRaw34: padRaw34Test() });
+
+        const wall = wallTest();
+        check('wall', wall.solidBefore && wall.chipped && wall.chipPlate && wall.chipStaysSolid &&
+          wall.secondKept && wall.burned && wall.rubble && wall.walkable && wall.neighbourCracked);
+        log.push({ wall });
+
+        const swordChip = swordChipTest();
+        check('swordChip', swordChip.plate === 'damaged' && swordChip.stillSolid);
+        log.push({ swordChip });
+
+        const swordHitbox = swordHitboxTest();
+        check('swordHitbox', swordHitbox.coreCut && swordHitbox.outerUnhurt && swordHitbox.outerKnocked &&
+          swordHitbox.outerShoved && swordHitbox.edgeUnhurt && swordHitbox.edgeKnocked && swordHitbox.farUntouched);
+        log.push({ swordHitbox });
+
+        const stun = stunTest();
+        check('stun', stun.shoveStun >= stun.want - 0.001 && stun.dashStun >= stun.want - 0.001);
+        log.push({ stun });
+
+        const dashBoost = dashBoostTest();
+        check('dashBoost', dashBoost.doubleDamage && dashBoost.doublePush);
+        log.push({ dashBoost });
+
+        const shoveWall = shoveWallTest();
+        check('shoveWall', shoveWall.blocked && shoveWall.clear);
+        log.push({ shoveWall });
+
+        const flank = flankTest();
+        check('flank', flank.threat && flank.locked && flank.reachedSide && flank.readjusted && flank.loneStraight);
+        log.push({ flank });
+
+        const armour = armourTest();
+        check('armour', armour.start === 2 && armour.aliveAtZero && armour.diedOnNext);
+        log.push({ armour });
+
+        const dashStrike = dashStrikeTest();
+        check('dashStrike', dashStrike.frontPushed && dashStrike.frontUnhurt &&
+          dashStrike.sideCut && dashStrike.sideAlive && dashStrike.unarmedIgnored);
+        log.push({ dashStrike });
+
+        const finalBoss = finalBossTest();
+        check('finalBoss', finalBoss.hadBoss && finalBoss.bossGone && finalBoss.purged && finalBoss.cleared);
+        log.push({ finalBoss });
+
+        const loadout = loadoutTest();
+        check('loadout', loadout.meltaAtDoor && loadout.canisterMid && loadout.bolterMoved &&
+          loadout.banked && loadout.kept);
+        log.push({ loadout });
+
+        const gib = gibTest();
+        check('gib', gib.byCarnifex && gib.marineLimbs > 0 && gib.marineHelmets > 0 && gib.byGaunt &&
+          gib.tyrantDead && gib.tyrantLimbs > 0 && gib.tyrantBlood > 0 && gib.carnifexBlood > 0);
+        log.push({ gib });
+
+        const remains = remainsTest();
+        check('remains', remains.sword.dead && remains.sword.corpses === 1 && remains.sword.whole &&
+          remains.sword.faded && remains.bolter.dead && remains.bolter.parts > 0 && remains.bolter.faded &&
+          remains.melta.dead && remains.melta.partsAdded === 0 && remains.bossCorpse && remains.moved && remains.drew);
+        log.push({ remains });
+
+        const bloodScale = bloodScaleTest();
+        check('bloodScale', bloodScale.less);
+        log.push({ bloodScale });
+
+        const chargeClash = chargeClashTest();
+        check('chargeClash', chargeClash.idleSafe && chargeClash.fleeingSafe && chargeClash.burst &&
+          chargeClash.gibs > 0 && chargeClash.noDashSafe);
+        log.push({ chargeClash });
+
+        const nestScream = nestScreamTest();
+        check('nestScream', nestScream.threw === '' && nestScream.clearActivated &&
+          nestScream.soundOnlyInvestigates && nestScream.blockedSafe);
+        log.push({ nestScream });
+
+        const vent = ventTest();
+        check('vent', vent.countsOk && !vent.inStart && !vent.shortLane && vent.triggered &&
+          vent.inRange && vent.aggro && vent.cover && vent.coverMoved && vent.coverRest && vent.drew);
+        log.push({ vent });
+
+        const ventDrop = ventDropTest();
+        check('ventDrop', ventDrop.nearQuarter && ventDrop.invalid === 0 && ventDrop.overlap === 0);
+        log.push({ ventDrop });
+
+        const dashBurst = dashBurstTest();
+        check('dashBurst', dashBurst.frontBack && dashBurst.behindBack && dashBurst.sideOut &&
+          dashBurst.stunned && dashBurst.farUntouched && dashBurst.noDamage);
+        log.push({ dashBurst });
+
+        const dashSpin = dashSpinTest();
+        check('dashSpin', dashSpin.frontPushed && dashSpin.frontUnhurt && dashSpin.sideCut &&
+          dashSpin.behindKilled && dashSpin.marked);
+        log.push({ dashSpin });
+
+        const pickupSpin = pickupSpinTest();
+        check('pickupSpin', pickupSpin.spin && pickupSpin.owned && pickupSpin.equipped);
+        log.push({ pickupSpin });
+
+        const blood = bloodTest();
+        check('blood', blood.farPoints === 0 && blood.stageCount === 3 && blood.drenched &&
+          blood.cleaned && blood.armourKept && blood.nestGain === 4 && blood.drew);
+        log.push({ blood });
+
+        const pounce = pounceTest();
+        check('pounce', pounce.wound && pounce.windLonger && pounce.air && pounce.slower && pounce.onePlate);
+        log.push({ pounce });
+
+        const wallSplat = wallSplatTest();
+        check('wallSplat', wallSplat.gauntDead && wallSplat.scored && wallSplat.painted && wallSplat.warriorAlive);
+        log.push({ wallSplat });
+
+        const reloadSlowmo = reloadSlowmoTest();
+        check('reloadSlowmo', reloadSlowmo.reload.started && reloadSlowmo.reload.topUp &&
+          reloadSlowmo.reload.noRestart && reloadSlowmo.slowmo.justBelow === 0 &&
+          reloadSlowmo.slowmo.atMark === 1 && reloadSlowmo.slowmo.atTwo === 2 &&
+          reloadSlowmo.slowmo.began && reloadSlowmo.slowmo.spent && reloadSlowmo.slowmo.ended &&
+          reloadSlowmo.slowmo.noSecond);
+        log.push({ reloadSlowmo });
+
+        const pad = padTest();
+        check('pad', pad.bootMode === 'pad' && pad.stickAim && pad.moving && pad.rightSilent &&
+          pad.rtAttacking && pad.swinging && pad.released && pad.dashed && pad.oneShot &&
+          pad.pausedMenu && pad.resumeFocused && pad.resumed);
+        log.push({ pad });
+
+        const padLate = padLateTest();
+        check('padLate', padLate.wokeToPad && padLate.pressSpent && padLate.thenActs);
+        log.push({ padLate });
+
+        const padAim = padAimTest();
+        check('padAim', padAim.snapped && padAim.weakIgnores && padAim.linePicked);
+        log.push({ padAim });
+
+        const padMenu = padMenuTest();
+        check('padMenu', padMenu.padBindings && padMenu.padStatus && padMenu.titleFocus &&
+          padMenu.onLevels && padMenu.cardFocused && padMenu.onBriefing && padMenu.insertFocused && padMenu.playing);
+        log.push({ padMenu });
+
+        const padRaw = padRawTest();
+        check('padRaw', padRaw.aimFollows && padRaw.rightSilent && padRaw.rtAttack && padRaw.paused &&
+          padRaw.dpadDown && padRaw.dpadUp && padRaw.aResumed && padRaw.aOpenedRoster &&
+          padRaw.aOpenedBriefing && padRaw.aStartedDeck);
+        log.push({ padRaw });
+
+        const padHat = padHatTest();
+        check('padHat', padHat.hat === '9,10' && padHat.down && padHat.up && padHat.confirmed);
+        log.push({ padHat });
+
+        const padCalibrate = padCalibrateTest();
+        check('padCalibrate', padCalibrate.detected && padCalibrate.applied && padCalibrate.saved === '2,4');
+        log.push({ padCalibrate });
+
+        const padRaw34 = padRaw34Test();
+        check('padRaw34', padRaw34.aimFollows && padRaw34.fixedAxes === '3,4');
+        log.push({ padRaw34 });
+
+        log.push({ spriteBankAndRender: await spriteBankAndRenderTest() });
+        log.push({ arenaSeal: arenaSealTest() });
+        log.push({ spineProjectile: spineProjectileTest() });
+        log.push({ carnifexBellow: carnifexBellowTest() });
+        log.push({ xenoDoorSmash: xenoDoorSmashTest() });
+        log.push({ breachWave: breachWaveTest() });
+        log.push({ reloadAndSwitch: reloadAndSwitchTest() });
+        log.push({ flowField: flowFieldTest() });
+        log.push({ pauseAndBlur: pauseAndBlurTest() });
+        log.push({ clearTimerAndRank: await clearTimerAndRankTest() });
+
         log.push({ audio: await audioTest() });
       } catch (e) {
         errors.push('harness threw: ' + e.message + '\n' + e.stack);
+      } finally {
+        if (window.GAME && window.GAME._clearTimer) {
+          clearTimeout(window.GAME._clearTimer);
+          window.GAME._clearTimer = null;
+        }
+        restoreSnapshot(snap);
       }
       log.push({ ms: Math.round(performance.now() - t0) });
 
@@ -2128,7 +2822,7 @@
       const data = document.createElement('script');
       data.id = 'smoke-data';
       data.type = 'application/json';
-      data.textContent = JSON.stringify({ errors, log });
+      data.textContent = JSON.stringify({ errors, assertions, log });
       document.body.appendChild(data);
       document.title = errors.length ? 'SMOKE FAIL ' + errors.length : 'SMOKE OK';
       const m = document.createElement('div');

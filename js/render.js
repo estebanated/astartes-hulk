@@ -579,6 +579,33 @@ class Renderer {
     this.flicker = 0;
     this.hudPulse = 0;
     this.mouse = { x: this.w / 2, y: this.h / 2 };
+
+    this.sprites = {};
+    if (typeof window !== 'undefined' && typeof Image !== 'undefined' && window.SPRITE_ASSETS) {
+      const keys = Object.keys(window.SPRITE_ASSETS);
+      for (let i = 0; i < keys.length; i++) {
+        const key = keys[i];
+        const src = window.SPRITE_ASSETS[key];
+        if (!src) continue;
+        const img = new Image();
+        const meta = (window.SPRITE_META && window.SPRITE_META[key]) ||
+          { cellW: 72, cellH: 72, cols: 6, rows: 8, drawSize: 72 };
+        const entry = { img, ready: false, flash: null, meta };
+        img.onload = () => {
+          entry.ready = true;
+          const fc = U.makeCanvas(img.naturalWidth || (meta.cellW * meta.cols),
+            img.naturalHeight || (meta.cellH * meta.rows));
+          const fx = fc.getContext('2d');
+          fx.drawImage(img, 0, 0);
+          fx.globalCompositeOperation = 'source-in';
+          fx.fillStyle = '#ffffff';
+          fx.fillRect(0, 0, fc.width, fc.height);
+          entry.flash = fc;
+        };
+        img.src = src;
+        this.sprites[key] = entry;
+      }
+    }
   }
 
   /** Bake per-level state (decal layer, ceiling lamps, ambient tint). */
@@ -1356,6 +1383,9 @@ class Renderer {
   }
 
   drawXeno(ctx, g, x) {
+    const key = 'xeno_' + x.type;
+    const spr = this.sprites && this.sprites[key] && this.sprites[key].ready ? this.sprites[key] : null;
+    if (spr) return this.drawXenoSprite(ctx, g, x, spr);
     switch (x.type) {
       case 'gaunt':      return this.drawGaunt(ctx, g, x);
       case 'hormagaunt': return this.drawHormagaunt(ctx, g, x);
@@ -1364,6 +1394,56 @@ class Renderer {
       case 'warrior':    return this.drawXenoOriginal(ctx, g, x);
       default:           return this.drawXenoOriginal(ctx, g, x);
     }
+  }
+
+  drawXenoSprite(ctx, g, x, spr) {
+    const scale = this.xenoScale(x);
+    ctx.save();
+    ctx.translate(x.x, x.y);
+    if (x.type === 'ripper') this.drawXenoShadow(ctx, x, 1.9, 0.98);
+    else if (x.type === 'hormagaunt') this.drawXenoShadow(ctx, x, 1.1, 0.56);
+    else this.drawXenoShadow(ctx, x);
+
+    if (x.def.boss) {
+      ctx.save();
+      ctx.rotate(x.facing);
+      ctx.globalAlpha = (x.lockedOn ? 0.7 : 0.45) + Math.sin(g.time * 4 + x.stepPhase) * 0.25;
+      ctx.strokeStyle = '#c98cff';
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.ellipse(0, 0, x.r * 1.5, x.r * 1.15, 0, 0, TAU);
+      ctx.stroke();
+      ctx.restore();
+    }
+
+    const row = ((Math.round(x.facing / (Math.PI / 4)) % 8) + 8) % 8;
+    let col = 0;
+    if (x.pounceWind > 0) col = 3;
+    else if (x.pounceAir > 0) col = 4;
+    else if (x.attackAnim > 0) {
+      const dur = x.attackDur || 0.285;
+      const t = 1 - x.attackAnim / dur;
+      if (t < 0.055 / 0.285) col = 3;
+      else if (t < 0.155 / 0.285) col = 4;
+      else col = 5;
+    } else if (x.def.ranged && x.state === 'hunt' && x.fireCd > 0 && x.fireCd < 0.08) {
+      col = 3;
+    } else if (Math.hypot(x.vx, x.vy) > 10) {
+      const walkSeq = [1, 0, 2, 0];
+      col = walkSeq[Math.floor((x.walkPhase || 0) * 4) & 3];
+    }
+
+    if (scale !== 1) ctx.scale(scale, scale);
+    const m = spr.meta;
+    const ds = m.drawSize || m.cellW;
+    const srcImg = (x.hurtFlash > 0.4 && spr.flash) ? spr.flash : spr.img;
+    const prevSmooth = ctx.imageSmoothingEnabled;
+    ctx.imageSmoothingEnabled = false;
+    ctx.drawImage(srcImg, col * m.cellW, row * m.cellH, m.cellW, m.cellH,
+      Math.round(-ds / 2), Math.round(-ds / 2), ds, ds);
+    ctx.imageSmoothingEnabled = prevSmooth;
+    ctx.restore();
+    this.drawXenoOverlays(ctx, g, x);
   }
 
   xenoScale(x) {
@@ -1955,6 +2035,10 @@ class Renderer {
       ctx.globalAlpha = 1;
     }
 
+    const spr = p.weapon === 'sword' && this.sprites && this.sprites.marineChainsword &&
+      this.sprites.marineChainsword.ready ? this.sprites.marineChainsword : null;
+    const inv = p.invuln > 0 && Math.floor(p.invuln * 20) % 2 === 0;
+
     ctx.save();
     ctx.translate(p.x, p.y);
 
@@ -1962,14 +2046,9 @@ class Renderer {
     ctx.fillStyle = 'rgba(0,0,0,0.5)';
     ctx.beginPath(); ctx.ellipse(0, 6, 13, 9, 0, 0, TAU); ctx.fill();
 
-    ctx.rotate(p.aim);
-
-    const inv = p.invuln > 0 && Math.floor(p.invuln * 20) % 2 === 0;
-    const armourCol = inv ? '#ffffff' : '#2f6fb0';
-    const trimCol = inv ? '#ffffff' : '#d9a441';
-
-    // shoulder lamps pooling forward
+    // shoulder lamps pooling forward (always smooth along aim)
     ctx.save();
+    ctx.rotate(p.aim);
     ctx.globalCompositeOperation = 'lighter';
     const cone = ctx.createLinearGradient(0, 0, 120, 0);
     cone.addColorStop(0, 'rgba(160,200,255,0.13)');
@@ -1980,233 +2059,279 @@ class Renderer {
     ctx.closePath(); ctx.fill();
     ctx.restore();
 
-    // backpack
-    ctx.fillStyle = '#1b232e';
-    ctx.fillRect(-15, -8, 8, 16);
-    ctx.fillStyle = '#0e131a';
-    ctx.fillRect(-16, -6, 3, 4);
-    ctx.fillRect(-16, 2, 3, 4);
-
-    // legs
-    ctx.fillStyle = '#1d2734';
-    const stride = Math.sin(p.stepPhase * TAU) * (p.moving ? 4 : 0);
-    ctx.fillRect(-6, -10 + stride * 0.4, 12, 7);
-    ctx.fillRect(-6, 3 - stride * 0.4, 12, 7);
-
-    // torso
-    ctx.fillStyle = armourCol;
-    ctx.beginPath();
-    ctx.ellipse(0, 0, 12, 11, 0, 0, TAU);
-    ctx.fill();
-
-    // chest aquila
-    ctx.fillStyle = trimCol;
-    ctx.beginPath();
-    ctx.ellipse(3, 0, 4.5, 5.5, 0, 0, TAU);
-    ctx.fill();
-    ctx.fillStyle = '#12181f';
-    ctx.fillRect(2, -5, 1.6, 10);
-
-    // pauldrons
-    ctx.fillStyle = armourCol;
-    ctx.strokeStyle = trimCol;
-    ctx.lineWidth = 1.6;
-    for (let s = -1; s <= 1; s += 2) {
-      ctx.beginPath();
-      ctx.ellipse(-1, s * 12.5, 7.5, 6.5, s * 0.35, 0, TAU);
-      ctx.fill();
-      ctx.stroke();
-    }
-
-    // helmet
-    ctx.fillStyle = '#22303f';
-    ctx.beginPath();
-    ctx.ellipse(4.5, 0, 6.5, 5.6, 0, 0, TAU);
-    ctx.fill();
-    // visor slit
-    ctx.fillStyle = inv ? '#ffffff' : '#7dff8a';
-    ctx.fillRect(6.5, -3.2, 3.6, 1.7);
-    ctx.fillRect(6.5, 1.5, 3.6, 1.7);
-    // grille
-    ctx.fillStyle = '#0d1319';
-    ctx.fillRect(7, -1, 3, 2);
-
-    // Tyranid ichor baked onto the ceramite. Rotation is inherited from the
-    // marine, so the stains stay put on the plates as he turns.
-    if (p.bloodStage > 0) this.drawPlayerBlood(ctx, p);
-
-    /* ---------------------------------------------------------- weapons */
-    if (p.weapon === 'bolter') {
-      const kick = p.recoil * 3;
-      ctx.save();
-      ctx.translate(-kick, 0);
-      ctx.fillStyle = '#2a2f36';
-      ctx.fillRect(8, -3.2, 18, 6.4);
-      ctx.fillStyle = '#171c22';
-      ctx.fillRect(20, -2.2, 8, 4.4);
-      ctx.fillStyle = '#4a3a22';
-      ctx.fillRect(6, 2, 5, 8);
-      // magazine
-      ctx.fillStyle = '#3a4149';
-      ctx.fillRect(12, 2.5, 6, 6);
-      ctx.fillStyle = trimCol;
-      ctx.fillRect(24, -1.2, 3, 2.4);
-      ctx.restore();
-
-      if (p.muzzle > 0) {
-        const m = p.muzzle / 0.055;
-        ctx.save();
-        ctx.globalCompositeOperation = 'lighter';
-        ctx.globalAlpha = m;
-        ctx.fillStyle = '#ffdc9a';
-        ctx.beginPath();
-        ctx.moveTo(28, 0);
-        ctx.lineTo(28 + 26 * m, -10 * m);
-        ctx.lineTo(28 + 34 * m, 0);
-        ctx.lineTo(28 + 26 * m, 10 * m);
-        ctx.closePath();
-        ctx.fill();
-        ctx.globalAlpha = m * 0.6;
-        ctx.beginPath(); ctx.arc(28, 0, 12 * m, 0, TAU); ctx.fill();
-        ctx.restore();
+    if (spr) {
+      let aimAng = p.aim;
+      if (p.dash > 0 && p.dashSpin) {
+        const frac = 1 - U.clamp01(p.dash / PLAYER.dashTime);
+        aimAng = p.dashDir + frac * TAU;
       }
-    } else if (p.weapon === 'melta') {
-      const kick = p.recoil * 4;
-      ctx.save();
-      ctx.translate(-kick, 0);
-      // bulky housing
-      ctx.fillStyle = '#2b333c';
-      ctx.fillRect(6, -4, 20, 8);
-      ctx.fillStyle = '#161c22';
-      ctx.fillRect(12, -5.5, 10, 11);
-      // heat coils along the barrel
-      ctx.fillStyle = p.meltaFlash > 0 ? '#dff4ff' : '#5fd0ff';
-      for (let i = 0; i < 3; i++) ctx.fillRect(24 + i * 4, -3, 2, 6);
-      // fuel canister
-      ctx.fillStyle = '#37424e';
-      ctx.fillRect(6, 3, 6, 9);
-      ctx.fillStyle = '#7fe6ff';
-      ctx.fillRect(7, 4, 4, 3);
-      ctx.restore();
+      const row = ((Math.round(aimAng / (Math.PI / 4)) % 8) + 8) % 8;
 
-      // muzzle always glows hot; blinding for a moment after firing
-      const m = U.clamp01(Math.max(p.meltaFlash > 0 ? p.meltaFlash / 0.16 : 0, 0.28));
-      ctx.save();
-      ctx.globalCompositeOperation = 'lighter';
-      const grd = ctx.createRadialGradient(36, 0, 0, 36, 0, 30 * m);
-      grd.addColorStop(0, 'rgba(220,248,255,0.95)');
-      grd.addColorStop(0.5, 'rgba(120,210,255,0.5)');
-      grd.addColorStop(1, 'rgba(120,210,255,0)');
-      ctx.fillStyle = grd;
-      ctx.beginPath(); ctx.arc(36, 0, 30 * m, 0, TAU); ctx.fill();
-      ctx.restore();
-    } else {
-      // chainsword — a vibrating bar of teeth
-      const swinging = p.swing > 0;
-      const total = PLAYER.swingWind + PLAYER.swingActive + PLAYER.swingRec;
-      const t = swinging ? 1 - p.swing / total : 0;
-      // Original one-way cut: draw back a little, sweep across the front, then
-      // recover to centre. Every swing traces the same arc.
-      let swingAng = 0;
-      if (swinging) {
-        const w0 = PLAYER.swingWind / total, w1 = (PLAYER.swingWind + PLAYER.swingActive) / total;
-        if (t < w0) swingAng = -0.85 * (t / w0);
-        else if (t < w1) swingAng = -0.85 + 1.85 * ((t - w0) / (w1 - w0));
-        else swingAng = 1.0 - 1.0 * ((t - w1) / (1 - w1));
-      }
-
-      ctx.save();
-      ctx.rotate(swingAng);
-      // grip / housing
-      ctx.fillStyle = '#2b3038';
-      ctx.fillRect(6, 3, 8, 7);
-      ctx.fillStyle = '#151a20';
-      ctx.fillRect(5, 2, 4, 9);
-      // blade — tapered steel body with a saw-toothed cutting edge
-      const bladeLen = 30;
-      const vib = swinging || p.moving ? U.rand(-0.6, 0.6) : 0;
-      ctx.save();
-      ctx.translate(12, 0);
-      ctx.rotate(vib * 0.02);
-
-      // main blade silhouette, pointed at the tip
-      ctx.fillStyle = '#aeb8c4';
-      ctx.beginPath();
-      ctx.moveTo(0, -3.2);
-      ctx.lineTo(bladeLen - 2.2, -3.2);
-      ctx.lineTo(bladeLen, -1.1);
-      ctx.lineTo(bladeLen, 0.9);
-      ctx.lineTo(bladeLen - 2.2, 2.7);
-      ctx.lineTo(0, 2.7);
-      ctx.closePath();
-      ctx.fill();
-
-      // bright upper bevel
-      ctx.fillStyle = '#f1f5fa';
-      ctx.beginPath();
-      ctx.moveTo(0, -3.2);
-      ctx.lineTo(bladeLen - 2.2, -3.2);
-      ctx.lineTo(bladeLen - 0.4, -1.2);
-      ctx.lineTo(0, -1.1);
-      ctx.closePath();
-      ctx.fill();
-
-      // dark fuller down the middle of the blade
-      ctx.fillStyle = '#687482';
-      ctx.fillRect(0, 0.2, bladeLen - 2.4, 0.8);
-
-      // serrated chain edge: alternating steel teeth along the lower side
-      const toothW = 2.8;
-      for (let i = 0; i < bladeLen - 2; i += toothW) {
-        const x0 = i;
-        const x1 = Math.min(i + toothW * 0.55, bladeLen - 1);
-        const x2 = Math.min(i + toothW, bladeLen - 1);
-        if (x1 <= x0 || x2 <= x0) continue;
-        ctx.fillStyle = (Math.floor(i / toothW) % 2 === 0) ? '#e2e8ef' : '#8c98a6';
-        ctx.beginPath();
-        ctx.moveTo(x0, 2.5);
-        ctx.lineTo(x1, 5.7);
-        ctx.lineTo(x2, 2.5);
-        ctx.closePath();
-        ctx.fill();
-        // darker trailing face gives each tooth a hard saw edge
-        ctx.fillStyle = 'rgba(35,43,52,0.55)';
-        ctx.beginPath();
-        ctx.moveTo(x1, 5.7);
-        ctx.lineTo(x2, 2.5);
-        ctx.lineTo(x1, 2.5);
-        ctx.closePath();
-        ctx.fill();
-      }
-
-      // motor
-      ctx.fillStyle = '#3a424c';
-      ctx.fillRect(-5, -5, 8, 10);
-      ctx.restore();
-      ctx.restore();
-
-      // Swipe visual: the pale arc the teeth carve through the air. It appears
-      // for the active frames only, so it reads as a cut rather than a ring.
-      if (swinging) {
+      let col = 0;
+      if (p.swing > 0) {
+        const total = PLAYER.swingWind + PLAYER.swingActive + PLAYER.swingRec;
+        const t = 1 - p.swing / total;
         const w0 = PLAYER.swingWind / total;
         const w1 = (PLAYER.swingWind + PLAYER.swingActive) / total;
-        if (t > w0 && t < w1) {
-          const k = (t - w0) / (w1 - w0);
+        if (t < w0) col = 3;
+        else if (t < w1) col = 4;
+        else col = 5;
+      } else if (p.dash > 0 && p.dashSpin) {
+        col = 4;
+      } else if (p.moving) {
+        const walkSeq = [1, 0, 2, 0];
+        col = walkSeq[Math.floor(p.stepPhase * 4) & 3];
+      }
+
+      const m = spr.meta;
+      const ds = m.drawSize || m.cellW;
+      const srcImg = (inv && spr.flash) ? spr.flash : spr.img;
+      const prevSmooth = ctx.imageSmoothingEnabled;
+      ctx.imageSmoothingEnabled = false;
+      ctx.drawImage(srcImg, col * m.cellW, row * m.cellH, m.cellW, m.cellH,
+        Math.round(-ds / 2), Math.round(-ds / 2), ds, ds);
+      ctx.imageSmoothingEnabled = prevSmooth;
+
+      if (p.bloodStage > 0) {
+        ctx.save();
+        ctx.rotate(row * (Math.PI / 4));
+        this.drawPlayerBlood(ctx, p);
+        ctx.restore();
+      }
+    } else {
+      ctx.rotate(p.aim);
+
+      const armourCol = inv ? '#ffffff' : '#2f6fb0';
+      const trimCol = inv ? '#ffffff' : '#d9a441';
+
+      // backpack
+      ctx.fillStyle = '#1b232e';
+      ctx.fillRect(-15, -8, 8, 16);
+      ctx.fillStyle = '#0e131a';
+      ctx.fillRect(-16, -6, 3, 4);
+      ctx.fillRect(-16, 2, 3, 4);
+
+      // legs
+      ctx.fillStyle = '#1d2734';
+      const stride = Math.sin(p.stepPhase * TAU) * (p.moving ? 4 : 0);
+      ctx.fillRect(-6, -10 + stride * 0.4, 12, 7);
+      ctx.fillRect(-6, 3 - stride * 0.4, 12, 7);
+
+      // torso
+      ctx.fillStyle = armourCol;
+      ctx.beginPath();
+      ctx.ellipse(0, 0, 12, 11, 0, 0, TAU);
+      ctx.fill();
+
+      // chest aquila
+      ctx.fillStyle = trimCol;
+      ctx.beginPath();
+      ctx.ellipse(3, 0, 4.5, 5.5, 0, 0, TAU);
+      ctx.fill();
+      ctx.fillStyle = '#12181f';
+      ctx.fillRect(2, -5, 1.6, 10);
+
+      // pauldrons
+      ctx.fillStyle = armourCol;
+      ctx.strokeStyle = trimCol;
+      ctx.lineWidth = 1.6;
+      for (let s = -1; s <= 1; s += 2) {
+        ctx.beginPath();
+        ctx.ellipse(-1, s * 12.5, 7.5, 6.5, s * 0.35, 0, TAU);
+        ctx.fill();
+        ctx.stroke();
+      }
+
+      // helmet
+      ctx.fillStyle = '#22303f';
+      ctx.beginPath();
+      ctx.ellipse(4.5, 0, 6.5, 5.6, 0, 0, TAU);
+      ctx.fill();
+      // visor slit
+      ctx.fillStyle = inv ? '#ffffff' : '#7dff8a';
+      ctx.fillRect(6.5, -3.2, 3.6, 1.7);
+      ctx.fillRect(6.5, 1.5, 3.6, 1.7);
+      // grille
+      ctx.fillStyle = '#0d1319';
+      ctx.fillRect(7, -1, 3, 2);
+
+      // Tyranid ichor baked onto the ceramite. Rotation is inherited from the
+      // marine, so the stains stay put on the plates as he turns.
+      if (p.bloodStage > 0) this.drawPlayerBlood(ctx, p);
+
+      /* ---------------------------------------------------------- weapons */
+      if (p.weapon === 'bolter') {
+        const kick = p.recoil * 3;
+        ctx.save();
+        ctx.translate(-kick, 0);
+        ctx.fillStyle = '#2a2f36';
+        ctx.fillRect(8, -3.2, 18, 6.4);
+        ctx.fillStyle = '#171c22';
+        ctx.fillRect(20, -2.2, 8, 4.4);
+        ctx.fillStyle = '#4a3a22';
+        ctx.fillRect(6, 2, 5, 8);
+        // magazine
+        ctx.fillStyle = '#3a4149';
+        ctx.fillRect(12, 2.5, 6, 6);
+        ctx.fillStyle = trimCol;
+        ctx.fillRect(24, -1.2, 3, 2.4);
+        ctx.restore();
+
+        if (p.muzzle > 0) {
+          const m = p.muzzle / 0.055;
           ctx.save();
           ctx.globalCompositeOperation = 'lighter';
-          ctx.strokeStyle = `rgba(255,235,180,${0.5 - k * 0.22})`;
-          ctx.lineWidth = 3;
+          ctx.globalAlpha = m;
+          ctx.fillStyle = '#ffdc9a';
           ctx.beginPath();
-          ctx.arc(0, 0, PLAYER.swordRange, -PLAYER.swordArc, PLAYER.swordArc);
-          ctx.stroke();
-          // A brighter leading edge rides the blade through the arc.
-          const lead = -0.85 + 1.85 * k;
-          ctx.strokeStyle = 'rgba(255,248,226,0.82)';
-          ctx.lineWidth = 2;
-          ctx.beginPath();
-          ctx.arc(0, 0, PLAYER.swordRange, lead - 0.18, lead + 0.03);
-          ctx.stroke();
+          ctx.moveTo(28, 0);
+          ctx.lineTo(28 + 26 * m, -10 * m);
+          ctx.lineTo(28 + 34 * m, 0);
+          ctx.lineTo(28 + 26 * m, 10 * m);
+          ctx.closePath();
+          ctx.fill();
+          ctx.globalAlpha = m * 0.6;
+          ctx.beginPath(); ctx.arc(28, 0, 12 * m, 0, TAU); ctx.fill();
           ctx.restore();
+        }
+      } else if (p.weapon === 'melta') {
+        const kick = p.recoil * 4;
+        ctx.save();
+        ctx.translate(-kick, 0);
+        // bulky housing
+        ctx.fillStyle = '#2b333c';
+        ctx.fillRect(6, -4, 20, 8);
+        ctx.fillStyle = '#161c22';
+        ctx.fillRect(12, -5.5, 10, 11);
+        // heat coils along the barrel
+        ctx.fillStyle = p.meltaFlash > 0 ? '#dff4ff' : '#5fd0ff';
+        for (let i = 0; i < 3; i++) ctx.fillRect(24 + i * 4, -3, 2, 6);
+        // fuel canister
+        ctx.fillStyle = '#37424e';
+        ctx.fillRect(6, 3, 6, 9);
+        ctx.fillStyle = '#7fe6ff';
+        ctx.fillRect(7, 4, 4, 3);
+        ctx.restore();
+
+        // muzzle always glows hot; blinding for a moment after firing
+        const m = U.clamp01(Math.max(p.meltaFlash > 0 ? p.meltaFlash / 0.16 : 0, 0.28));
+        ctx.save();
+        ctx.globalCompositeOperation = 'lighter';
+        const grd = ctx.createRadialGradient(36, 0, 0, 36, 0, 30 * m);
+        grd.addColorStop(0, 'rgba(220,248,255,0.95)');
+        grd.addColorStop(0.5, 'rgba(120,210,255,0.5)');
+        grd.addColorStop(1, 'rgba(120,210,255,0)');
+        ctx.fillStyle = grd;
+        ctx.beginPath(); ctx.arc(36, 0, 30 * m, 0, TAU); ctx.fill();
+        ctx.restore();
+      } else {
+        // chainsword — a vibrating bar of teeth
+        const swinging = p.swing > 0;
+        const total = PLAYER.swingWind + PLAYER.swingActive + PLAYER.swingRec;
+        const t = swinging ? 1 - p.swing / total : 0;
+        // Original one-way cut: draw back a little, sweep across the front, then
+        // recover to centre. Every swing traces the same arc.
+        let swingAng = 0;
+        if (swinging) {
+          const w0 = PLAYER.swingWind / total, w1 = (PLAYER.swingWind + PLAYER.swingActive) / total;
+          if (t < w0) swingAng = -0.85 * (t / w0);
+          else if (t < w1) swingAng = -0.85 + 1.85 * ((t - w0) / (w1 - w0));
+          else swingAng = 1.0 - 1.0 * ((t - w1) / (1 - w1));
+        }
+
+        ctx.save();
+        ctx.rotate(swingAng);
+        // grip / housing
+        ctx.fillStyle = '#2b3038';
+        ctx.fillRect(6, 3, 8, 7);
+        ctx.fillStyle = '#151a20';
+        ctx.fillRect(5, 2, 4, 9);
+        // blade — tapered steel body with a saw-toothed cutting edge
+        const bladeLen = 30;
+        const vib = swinging || p.moving ? U.rand(-0.6, 0.6) : 0;
+        ctx.save();
+        ctx.translate(12, 0);
+        ctx.rotate(vib * 0.02);
+
+        // main blade silhouette, pointed at the tip
+        ctx.fillStyle = '#aeb8c4';
+        ctx.beginPath();
+        ctx.moveTo(0, -3.2);
+        ctx.lineTo(bladeLen - 2.2, -3.2);
+        ctx.lineTo(bladeLen, -1.1);
+        ctx.lineTo(bladeLen, 0.9);
+        ctx.lineTo(bladeLen - 2.2, 2.7);
+        ctx.lineTo(0, 2.7);
+        ctx.closePath();
+        ctx.fill();
+
+        // bright upper bevel
+        ctx.fillStyle = '#f1f5fa';
+        ctx.beginPath();
+        ctx.moveTo(0, -3.2);
+        ctx.lineTo(bladeLen - 2.2, -3.2);
+        ctx.lineTo(bladeLen - 0.4, -1.2);
+        ctx.lineTo(0, -1.1);
+        ctx.closePath();
+        ctx.fill();
+
+        // dark fuller down the middle of the blade
+        ctx.fillStyle = '#687482';
+        ctx.fillRect(0, 0.2, bladeLen - 2.4, 0.8);
+
+        // serrated chain edge: alternating steel teeth along the lower side
+        const toothW = 2.8;
+        for (let i = 0; i < bladeLen - 2; i += toothW) {
+          const x0 = i;
+          const x1 = Math.min(i + toothW * 0.55, bladeLen - 1);
+          const x2 = Math.min(i + toothW, bladeLen - 1);
+          if (x1 <= x0 || x2 <= x0) continue;
+          ctx.fillStyle = (Math.floor(i / toothW) % 2 === 0) ? '#e2e8ef' : '#8c98a6';
+          ctx.beginPath();
+          ctx.moveTo(x0, 2.5);
+          ctx.lineTo(x1, 5.7);
+          ctx.lineTo(x2, 2.5);
+          ctx.closePath();
+          ctx.fill();
+          // darker trailing face gives each tooth a hard saw edge
+          ctx.fillStyle = 'rgba(35,43,52,0.55)';
+          ctx.beginPath();
+          ctx.moveTo(x1, 5.7);
+          ctx.lineTo(x2, 2.5);
+          ctx.lineTo(x1, 2.5);
+          ctx.closePath();
+          ctx.fill();
+        }
+
+        // motor
+        ctx.fillStyle = '#3a424c';
+        ctx.fillRect(-5, -5, 8, 10);
+        ctx.restore();
+        ctx.restore();
+
+        // Swipe visual: the pale arc the teeth carve through the air. It appears
+        // for the active frames only, so it reads as a cut rather than a ring.
+        if (swinging) {
+          const w0 = PLAYER.swingWind / total;
+          const w1 = (PLAYER.swingWind + PLAYER.swingActive) / total;
+          if (t > w0 && t < w1) {
+            const k = (t - w0) / (w1 - w0);
+            ctx.save();
+            ctx.globalCompositeOperation = 'lighter';
+            ctx.strokeStyle = `rgba(255,235,180,${0.5 - k * 0.22})`;
+            ctx.lineWidth = 3;
+            ctx.beginPath();
+            ctx.arc(0, 0, PLAYER.swordRange, -PLAYER.swordArc, PLAYER.swordArc);
+            ctx.stroke();
+            // A brighter leading edge rides the blade through the arc.
+            const lead = -0.85 + 1.85 * k;
+            ctx.strokeStyle = 'rgba(255,248,226,0.82)';
+            ctx.lineWidth = 2;
+            ctx.beginPath();
+            ctx.arc(0, 0, PLAYER.swordRange, lead - 0.18, lead + 0.03);
+            ctx.stroke();
+            ctx.restore();
+          }
         }
       }
     }

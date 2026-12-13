@@ -1,0 +1,730 @@
+#!/usr/bin/env python3
+"""
+build-sprites.py — compile the Style B 8-directional Space Marine sprite sheet
+into an inlined base64 bank (`js/sprite-assets.js`).
+
+    python3 tools/build-sprites.py          # build js/sprite-assets.js + PNG
+    python3 tools/build-sprites.py --check  # verify js/sprite-assets.js is current
+
+Requires: python3 + ffmpeg on PATH (no Pillow needed).
+"""
+
+import argparse
+import base64
+from collections import Counter, deque
+import math
+import os
+import struct
+import subprocess
+import sys
+import zlib
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+SRC_IMG = os.path.join(ROOT, "tools", "sprite-sources", "marine_style_b_chainsword_sheet.jpg")
+OUT_JS = os.path.join(ROOT, "js", "sprite-assets.js")
+OUT_PNG = "/Users/struong/.gemini/antigravity/brain/565f6d80-c67b-4d70-9219-f2f3990915ee/marine_chainsword_8dir_sheet.png"
+OUT_PREVIEW = "/Users/struong/.gemini/antigravity/brain/565f6d80-c67b-4d70-9219-f2f3990915ee/marine_chainsword_8dir_preview.png"
+ART_DIR = "/Users/struong/.gemini/antigravity/brain/565f6d80-c67b-4d70-9219-f2f3990915ee"
+
+CELL = 72
+PITCH = 6
+BG_TOL = 24
+
+ENEMY_SPECS = [
+    ("gaunt",      "enemy_gaunt_sheet.jpg",      56,  32),
+    ("hormagaunt", "enemy_hormagaunt_sheet.jpg", 72,  44),
+    ("ripper",     "enemy_ripper_sheet.jpg",     56,  34),
+    ("warrior",    "enemy_warrior_sheet.jpg",    88,  54),
+    ("carnifex",   "enemy_carnifex_sheet.jpg",   140, 90),
+    ("tyrant",     "enemy_tyrant_sheet.jpg",     176, 112),
+]
+
+# Optional per-enemy manual crop boxes: [(x0, x1, y0, y1), ...] for 6 frames.
+ENEMY_FRAME_OVERRIDES = {}
+
+# Source frame specs: (x0, x1, y0, y1, pivot_x, pivot_y)
+# Pivots sit at the center of the helmet/torso so rotation and slashes stay anchored.
+SOURCE_FRAMES = [
+    (35,  335, 275, 482, 136, 379),   # 0: Ready / Idle
+    (340, 648, 270, 523, 533, 382),   # 1: Wind-Up (cocked back)
+    (700, 981, 240, 512, 800, 379),   # 2: Active Mid-Slash
+    (1023, 1309, 281, 477, 1120, 379),# 3: Follow-Through
+]
+
+
+def decode_rgb(path):
+    """Decode any image to (width, height, rgb_bytes) using ffmpeg."""
+    probe = subprocess.check_output(
+        ["ffprobe", "-v", "error", "-select_streams", "v:0",
+         "-show_entries", "stream=width,height", "-of", "csv=p=0:s=x", path],
+        text=True,
+    ).strip()
+    w, h = map(int, probe.split("x"))
+    raw = subprocess.check_output(
+        ["ffmpeg", "-v", "error", "-i", path, "-f", "rawvideo", "-pix_fmt", "rgb24", "-"]
+    )
+    if len(raw) != w * h * 3:
+        raise RuntimeError(f"Expected {w*h*3} bytes, got {len(raw)}")
+    return w, h, raw
+
+
+def border_flood_mask(w, h, raw):
+    """Return bytearray of length w*h: 0 = background, 1 = foreground."""
+    # Sample average background color from the four corners
+    corners = [(4, 4), (w - 5, 4), (4, h - 5), (w - 5, h - 5)]
+    bgr = sum(raw[(y * w + x) * 3] for x, y in corners) // 4
+    bgg = sum(raw[(y * w + x) * 3 + 1] for x, y in corners) // 4
+    bgb = sum(raw[(y * w + x) * 3 + 2] for x, y in corners) // 4
+
+    bg = bytearray(w * h)
+    q = deque()
+
+    def try_push(x, y):
+        idx = y * w + x
+        if bg[idx]:
+            return
+        i = idx * 3
+        if max(abs(raw[i] - bgr), abs(raw[i + 1] - bgg), abs(raw[i + 2] - bgb)) <= BG_TOL:
+            bg[idx] = 1
+            q.append((x, y))
+
+    for x in range(w):
+        try_push(x, 0)
+        try_push(x, h - 1)
+    for y in range(h):
+        try_push(0, y)
+        try_push(w - 1, y)
+
+    while q:
+        x, y = q.popleft()
+        if x > 0:
+            try_push(x - 1, y)
+        if x + 1 < w:
+            try_push(x + 1, y)
+        if y > 0:
+            try_push(x, y - 1)
+        if y + 1 < h:
+            try_push(x, y + 1)
+
+    fg = bytearray(w * h)
+    for i in range(w * h):
+        fg[i] = 0 if bg[i] else 1
+    return fg
+
+
+def extract_cell(w, h, raw, fg, spec):
+    """Quantize a source frame on a PITCHxPITCH pixel grid into a CELLxCELL RGBA buffer."""
+    x0, x1, y0, y1, px, py = spec
+
+    # Pick sub-block grid offset (ox, oy) that minimizes color variance inside foreground blocks
+    best_ox, best_oy = 0, 0
+    best_var = 1e18
+    for oy in range(PITCH):
+        for ox in range(PITCH):
+            var = 0.0
+            cnt = 0
+            for gy in range(y0 + oy, y1 - PITCH + 1, PITCH):
+                for gx in range(x0 + ox, x1 - PITCH + 1, PITCH):
+                    rs, gs, bs = [], [], []
+                    for dy in range(PITCH):
+                        row_i = (gy + dy) * w + gx
+                        for dx in range(PITCH):
+                            if fg[row_i + dx]:
+                                p = (row_i + dx) * 3
+                                rs.append(raw[p])
+                                gs.append(raw[p + 1])
+                                bs.append(raw[p + 2])
+                    if len(rs) >= 18:
+                        mr = sum(rs) / len(rs)
+                        mg = sum(gs) / len(gs)
+                        mb = sum(bs) / len(bs)
+                        var += sum((v - mr) ** 2 for v in rs) + sum((v - mg) ** 2 for v in gs) + sum((v - mb) ** 2 for v in bs)
+                        cnt += 1
+            if cnt and (var / cnt) < best_var:
+                best_var = var / cnt
+                best_ox, best_oy = ox, oy
+
+    # Align pivot to the chosen block grid
+    grid_px = x0 + best_ox + round((px - (x0 + best_ox)) / PITCH) * PITCH
+    grid_py = y0 + best_oy + round((py - (y0 + best_oy)) / PITCH) * PITCH
+
+    half = CELL // 2
+    cell = [[(0, 0, 0, 0) for _ in range(CELL)] for _ in range(CELL)]
+
+    for cy in range(CELL):
+        gy = grid_py + (cy - half) * PITCH
+        for cx in range(CELL):
+            gx = grid_px + (cx - half) * PITCH
+            if gx < x0 - PITCH or gx > x1 or gy < y0 - PITCH or gy > y1:
+                continue
+            rs, gs, bs = [], [], []
+            for dy in range(PITCH):
+                sy = gy + dy
+                if sy < 0 or sy >= h:
+                    continue
+                for dx in range(PITCH):
+                    sx = gx + dx
+                    if sx < x0 or sx > x1 or sx < 0 or sx >= w:
+                        continue
+                    idx = sy * w + sx
+                    if fg[idx]:
+                        p = idx * 3
+                        rs.append(raw[p])
+                        gs.append(raw[p + 1])
+                        bs.append(raw[p + 2])
+            # Majority opaque inside the logical pixel block
+            if len(rs) >= (PITCH * PITCH) // 2:
+                rs.sort()
+                gs.sort()
+                bs.sort()
+                m = len(rs) // 2
+                r, g, b = rs[m], gs[m], bs[m]
+                # Snap near-black outline pixels cleanly
+                if r < 22 and g < 22 and b < 26:
+                    r, g, b = 8, 10, 16
+                cell[cy][cx] = (r, g, b, 255)
+
+    return clean_stray_pixels(cell)
+
+
+def clean_stray_pixels(cell):
+    """Drop tiny 1-2 pixel JPEG speckles disconnected from the main body/slash."""
+    h = len(cell)
+    w = len(cell[0])
+    seen = [[False] * w for _ in range(h)]
+    comps = []
+    for y in range(h):
+        for x in range(w):
+            if cell[y][x][3] == 0 or seen[y][x]:
+                continue
+            q = deque([(x, y)])
+            seen[y][x] = True
+            pts = []
+            while q:
+                cx, cy = q.popleft()
+                pts.append((cx, cy))
+                for dy in (-1, 0, 1):
+                    for dx in (-1, 0, 1):
+                        if dx == 0 and dy == 0:
+                            continue
+                        nx, ny = cx + dx, cy + dy
+                        if 0 <= nx < w and 0 <= ny < h and not seen[ny][nx] and cell[ny][nx][3] > 0:
+                            seen[ny][nx] = True
+                            q.append((nx, ny))
+            comps.append(pts)
+
+    out = [row[:] for row in cell]
+    for pts in comps:
+        if len(pts) <= 2:
+            for x, y in pts:
+                out[y][x] = (0, 0, 0, 0)
+    return out
+
+
+def synthesize_walk_frame(idle_cell, step_side):
+    """
+    Create a crisp walk-stride frame from the idle cell.
+    step_side = -1: upper/left boot forward, lower/right boot back (+ bob)
+    step_side = +1: lower/right boot forward, upper/left boot back (+ bob)
+    """
+    h = len(idle_cell)
+    w = len(idle_cell[0])
+    # Subtle 1px lateral stride rock of the torso
+    bob_y = 1 if step_side > 0 else -1
+    out = [[(0, 0, 0, 0) for _ in range(w)] for _ in range(h)]
+
+    # Boot pixel stamps drawn beneath the torso/pauldrons
+    OUTLINE = (8, 10, 16, 255)
+    DARK_BLUE = (22, 42, 88, 255)
+    MID_BLUE = (36, 72, 148, 255)
+    HI_BLUE = (72, 118, 204, 255)
+
+    def draw_boot(cx, cy):
+        # Chunky armored Space Marine sabaton peeking out from beneath the chest
+        pts = [
+            (0, -2, OUTLINE), (1, -2, OUTLINE), (2, -2, OUTLINE), (3, -2, OUTLINE), (4, -2, OUTLINE),
+            (-1, -1, OUTLINE), (0, -1, DARK_BLUE), (1, -1, MID_BLUE), (2, -1, HI_BLUE), (3, -1, MID_BLUE), (4, -1, DARK_BLUE), (5, -1, OUTLINE),
+            (-1,  0, OUTLINE), (0,  0, DARK_BLUE), (1,  0, MID_BLUE), (2,  0, HI_BLUE), (3,  0, MID_BLUE), (4,  0, MID_BLUE), (5,  0, OUTLINE),
+            (-1,  1, OUTLINE), (0,  1, DARK_BLUE), (1,  1, DARK_BLUE), (2,  1, MID_BLUE), (3,  1, DARK_BLUE), (4,  1, DARK_BLUE), (5,  1, OUTLINE),
+            (0,  2, OUTLINE), (1,  2, OUTLINE), (2,  2, OUTLINE), (3,  2, OUTLINE), (4,  2, OUTLINE),
+        ]
+        for dx, dy, col in pts:
+            tx = cx + dx
+            ty = cy + dy
+            if 0 <= tx < w and 0 <= ty < h:
+                out[ty][tx] = col
+
+    # Forward-stepping boot peeks into the open chest/hip gap (x=42..47, y=31..35 or 37..41)
+    if step_side < 0:
+        draw_boot(42, 33)
+    else:
+        draw_boot(42, 39)
+
+    # Composite the marine body on top with 1px stride rock
+    for y in range(h):
+        sy = y - bob_y
+        if 0 <= sy < h:
+            for x in range(w):
+                px = idle_cell[sy][x]
+                if px[3] > 0:
+                    out[y][x] = px
+    return out
+
+
+def epx_2x(img):
+    """Scale2x (EPX) pixel-art upscaler preserving crisp 1px outlines."""
+    h = len(img)
+    w = len(img[0])
+    out = [[(0, 0, 0, 0) for _ in range(w * 2)] for _ in range(h * 2)]
+
+    def at(x, y):
+        if 0 <= x < w and 0 <= y < h:
+            return img[y][x]
+        return (0, 0, 0, 0)
+
+    for y in range(h):
+        for x in range(w):
+            p = img[y][x]
+            a = at(x, y - 1)
+            b = at(x + 1, y)
+            c = at(x - 1, y)
+            d = at(x, y + 1)
+            if a != d and c != b:
+                p0 = a if c == a else p
+                p1 = b if a == b else p
+                p2 = c if c == d else p
+                p3 = d if d == b else p
+            else:
+                p0 = p1 = p2 = p3 = p
+            out[y * 2][x * 2] = p0
+            out[y * 2][x * 2 + 1] = p1
+            out[y * 2 + 1][x * 2] = p2
+            out[y * 2 + 1][x * 2 + 1] = p3
+    return out
+
+
+def rot90_cw(img):
+    h = len(img)
+    w = len(img[0])
+    return [[img[h - 1 - x][y] for x in range(h)] for y in range(w)]
+
+
+def rot180(img):
+    return rot90_cw(rot90_cw(img))
+
+
+def rot270_cw(img):
+    return rot90_cw(rot180(img))
+
+
+def rot45_cw_rotsprite(img):
+    """
+    RotSprite-style 45-degree clockwise rotation:
+    2x EPX twice (72 -> 144 -> 288), nearest-neighbor +45 deg rotation,
+    then 4x4 mode-color downsample back to 72x72.
+    """
+    up = epx_2x(epx_2x(img))
+    uh = len(up)
+    uw = len(up[0])
+    cx = (uw - 1) / 2.0
+    cy = (uh - 1) / 2.0
+    # Canvas +y points down, so +45 deg CW rotates screen-space vectors (x,y) by +pi/4:
+    # inverse mapping from dst(x,y) to src(sx,sy) rotates by -pi/4.
+    cos_a = math.cos(-math.pi / 4.0)
+    sin_a = math.sin(-math.pi / 4.0)
+
+    rot = [[(0, 0, 0, 0) for _ in range(uw)] for _ in range(uh)]
+    for y in range(uh):
+        dy = y - cy
+        for x in range(uw):
+            dx = x - cx
+            sx = int(round(cx + dx * cos_a - dy * sin_a))
+            sy = int(round(cy + dx * sin_a + dy * cos_a))
+            if 0 <= sx < uw and 0 <= sy < uh:
+                rot[y][x] = up[sy][sx]
+
+    h = len(img)
+    w = len(img[0])
+    out = [[(0, 0, 0, 0) for _ in range(w)] for _ in range(h)]
+    for y in range(h):
+        for x in range(w):
+            cols = []
+            for dy in range(4):
+                for dx in range(4):
+                    p = rot[y * 4 + dy][x * 4 + dx]
+                    if p[3] > 0:
+                        cols.append(p)
+            if len(cols) >= 7:
+                # Pick the most frequent opaque color in the 4x4 block (preserves crisp outlines)
+                counts = Counter(cols)
+                # Slightly favor dark outline pixels if tied/dominant edge
+                best = counts.most_common(1)[0][0]
+                out[y][x] = best
+    return out
+
+
+def encode_png(w, h, rgba_rows):
+    """Encode an RGBA image (list of rows of (r,g,b,a)) to PNG bytes."""
+    def chunk(tag, data):
+        body = tag + data
+        return struct.pack(">I", len(data)) + body + struct.pack(">I", zlib.crc32(body) & 0xFFFFFFFF)
+
+    ihdr = struct.pack(">IIBBBBB", w, h, 8, 6, 0, 0, 0)
+    scanlines = bytearray()
+    for row in rgba_rows:
+        scanlines.append(0)
+        for r, g, b, a in row:
+            scanlines.extend((r, g, b, a))
+    idat = zlib.compress(bytes(scanlines), level=9)
+    return b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", ihdr) + chunk(b"IDAT", idat) + chunk(b"IEND", b"")
+
+
+def split_projection_valley(counts, lo, hi):
+    """Find the index in [lo, hi) with minimal foreground count (closest to middle on ties)."""
+    mid = (lo + hi) / 2.0
+    best_i = int(mid)
+    best_score = (1 << 60, 1e9)
+    for i in range(max(1, lo), min(len(counts) - 1, hi)):
+        score = (counts[i], abs(i - mid))
+        if score < best_score:
+            best_score = score
+            best_i = i
+    return best_i
+
+
+def compile_enemy_3x2(src_path, cell_size, idle_target_px, etype=None):
+    """Compile a 3x2 East-facing enemy animation sheet into an 8-dir x 6-col sheet."""
+    w, h, raw = decode_rgb(src_path)
+    # Slightly looser tolerance for generated JPEG compression around #141820
+    global BG_TOL
+    prev_tol = BG_TOL
+    BG_TOL = 28
+    try:
+        fg = border_flood_mask(w, h, raw)
+    finally:
+        BG_TOL = prev_tol
+
+    boxes = ENEMY_FRAME_OVERRIDES.get(etype)
+    if not boxes:
+        row_counts = [sum(fg[y * w:(y + 1) * w]) for y in range(h)]
+        split_y = split_projection_valley(row_counts, int(h * 0.35), int(h * 0.65))
+        boxes = []
+        for ry0, ry1 in ((0, split_y), (split_y, h)):
+            col_counts = [0] * w
+            for y in range(ry0, ry1):
+                base = y * w
+                for x in range(w):
+                    if fg[base + x]:
+                        col_counts[x] += 1
+            sx1 = split_projection_valley(col_counts, int(w * 0.22), int(w * 0.44))
+            sx2 = split_projection_valley(col_counts, int(w * 0.56), int(w * 0.78))
+            boxes.extend([(0, sx1, ry0, ry1), (sx1, sx2, ry0, ry1), (sx2, w, ry0, ry1)])
+
+    frame_infos = []
+    for x0, x1, y0, y1 in boxes:
+        sub_w = max(1, x1 - x0)
+        sub_h = max(1, y1 - y0)
+        seen = bytearray(sub_w * sub_h)
+        comps = []
+        for ly in range(sub_h):
+            sy = y0 + ly
+            for lx in range(sub_w):
+                sx = x0 + lx
+                s_idx = sy * w + sx
+                l_idx = ly * sub_w + lx
+                if not fg[s_idx] or seen[l_idx]:
+                    continue
+                q = deque([(lx, ly)])
+                seen[l_idx] = 1
+                pts = []
+                while q:
+                    cx, cy = q.popleft()
+                    pts.append((x0 + cx, y0 + cy))
+                    for dy in (-1, 0, 1):
+                        for dx in (-1, 0, 1):
+                            if dx == 0 and dy == 0:
+                                continue
+                            nx, ny = cx + dx, cy + dy
+                            if 0 <= nx < sub_w and 0 <= ny < sub_h:
+                                nl = ny * sub_w + nx
+                                if not seen[nl] and fg[(y0 + ny) * w + (x0 + nx)]:
+                                    seen[nl] = 1
+                                    q.append((nx, ny))
+                comps.append(pts)
+
+        if not comps:
+            raise RuntimeError(f"{etype}: empty cell box {(x0, x1, y0, y1)} in {src_path}")
+        max_len = max(len(c) for c in comps)
+        min_keep = max(25, int(max_len * 0.005))
+        kept = []
+        for c in comps:
+            if len(c) < min_keep:
+                for gx, gy in c:
+                    fg[gy * w + gx] = 0
+            else:
+                kept.extend(c)
+        if not kept:
+            raise RuntimeError(f"{etype}: all pixels filtered in {(x0, x1, y0, y1)}")
+
+        xs = sorted(p[0] for p in kept)
+        ys = sorted(p[1] for p in kept)
+        fx0, fx1 = xs[0], xs[-1]
+        fy0, fy1 = ys[0], ys[-1]
+        bw = fx1 - fx0 + 1
+        bh = fy1 - fy0 + 1
+        # Use bounding-box center so protruding attack limbs stay cleanly padded,
+        # blended 50/50 with pixel median for torso stability.
+        med_x = xs[len(xs) // 2]
+        med_y = ys[len(ys) // 2]
+        anc_x = 0.5 * med_x + 0.5 * ((fx0 + fx1) / 2.0)
+        anc_y = 0.5 * med_y + 0.5 * ((fy0 + fy1) / 2.0)
+        frame_infos.append((fx0, fx1, fy0, fy1, bw, bh, anc_x, anc_y))
+
+    idle_bw, idle_bh = frame_infos[0][4], frame_infos[0][5]
+    max_any_dim = max(max(fi[4], fi[5]) for fi in frame_infos)
+    scale = idle_target_px / max(idle_bw, idle_bh)
+    max_allowed = cell_size - 6
+    if max_any_dim * scale > max_allowed:
+        scale = max_allowed / max_any_dim
+
+    half = cell_size / 2.0
+    east_cols = []
+    for ci, (fx0, fx1, fy0, fy1, bw, bh, anc_x, anc_y) in enumerate(frame_infos):
+        cell = [[(0, 0, 0, 0) for _ in range(cell_size)] for _ in range(cell_size)]
+        for cy in range(cell_size):
+            ry0 = anc_y + (cy - half) / scale
+            ry1 = anc_y + (cy + 1 - half) / scale
+            if ry1 <= fy0 or ry0 > fy1:
+                continue
+            sy0 = max(fy0, int(ry0))
+            sy1 = min(fy1 + 1, max(sy0 + 1, int(ry1)))
+            for cx in range(cell_size):
+                rx0 = anc_x + (cx - half) / scale
+                rx1 = anc_x + (cx + 1 - half) / scale
+                if rx1 <= fx0 or rx0 > fx1:
+                    continue
+                sx0 = max(fx0, int(rx0))
+                sx1 = min(fx1 + 1, max(sx0 + 1, int(rx1)))
+                tot = 0
+                fg_cols = []
+                non_out = []
+                out_cnt = 0
+                for sy in range(sy0, sy1):
+                    row_i = sy * w
+                    for sx in range(sx0, sx1):
+                        tot += 1
+                        idx = row_i + sx
+                        if fg[idx]:
+                            p = idx * 3
+                            r, g, b = raw[p], raw[p + 1], raw[p + 2]
+                            fg_cols.append((r, g, b))
+                            if max(r, g, b) < 34:
+                                out_cnt += 1
+                            else:
+                                non_out.append((r, g, b))
+                if tot and len(fg_cols) >= tot * 0.45:
+                    if out_cnt >= len(fg_cols) * 0.28:
+                        cell[cy][cx] = (8, 10, 16, 255)
+                    else:
+                        pool = non_out if non_out else fg_cols
+                        rs = sorted(c[0] for c in pool)
+                        gs = sorted(c[1] for c in pool)
+                        bs = sorted(c[2] for c in pool)
+                        m = len(pool) // 2
+                        cell[cy][cx] = (rs[m], gs[m], bs[m], 255)
+        cell = clean_stray_pixels(cell)
+        for y in range(cell_size):
+            for x in range(cell_size):
+                if cell[y][x][3] > 0 and (x == 0 or x == cell_size - 1 or y == 0 or y == cell_size - 1):
+                    print(f"warning: {etype} col {ci} touches cell border at ({x},{y})", file=sys.stderr)
+        east_cols.append(cell)
+
+    se_cols = [rot45_cw_rotsprite(c) for c in east_cols]
+    rows_8 = [
+        east_cols,
+        se_cols,
+        [rot90_cw(c) for c in east_cols],
+        [rot90_cw(c) for c in se_cols],
+        [rot180(c) for c in east_cols],
+        [rot180(c) for c in se_cols],
+        [rot270_cw(c) for c in east_cols],
+        [rot270_cw(c) for c in se_cols],
+    ]
+    cols_n = len(east_cols)
+    sheet_w = cell_size * cols_n
+    sheet_h = cell_size * 8
+    sheet = [[(0, 0, 0, 0) for _ in range(sheet_w)] for _ in range(sheet_h)]
+    for ri, row_cells in enumerate(rows_8):
+        for ci, cell in enumerate(row_cells):
+            oy = ri * cell_size
+            ox = ci * cell_size
+            for y in range(cell_size):
+                sheet[oy + y][ox:ox + cell_size] = cell[y]
+
+    png_bytes = encode_png(sheet_w, sheet_h, sheet)
+    return png_bytes, sheet, sheet_w, sheet_h
+
+
+def build():
+    if not os.path.exists(SRC_IMG):
+        sys.exit(f"missing source image: {SRC_IMG}")
+    w, h, raw = decode_rgb(SRC_IMG)
+    fg = border_flood_mask(w, h, raw)
+
+    # Extract the 4 base East-facing keyframes
+    f_idle = extract_cell(w, h, raw, fg, SOURCE_FRAMES[0])
+    f_wind = extract_cell(w, h, raw, fg, SOURCE_FRAMES[1])
+    f_slash = extract_cell(w, h, raw, fg, SOURCE_FRAMES[2])
+    f_recover = extract_cell(w, h, raw, fg, SOURCE_FRAMES[3])
+
+    # Synthesize 2 walk-stride keyframes from idle
+    f_walk_a = synthesize_walk_frame(f_idle, -1)
+    f_walk_b = synthesize_walk_frame(f_idle, 1)
+
+    east_cols = [f_idle, f_walk_a, f_walk_b, f_wind, f_slash, f_recover]
+
+    # Verify nothing clips at the cell edge
+    for ci, cell in enumerate(east_cols):
+        for y in range(CELL):
+            for x in range(CELL):
+                if cell[y][x][3] > 0 and (x == 0 or x == CELL - 1 or y == 0 or y == CELL - 1):
+                    print(f"warning: col {ci} touches cell border at ({x},{y})", file=sys.stderr)
+
+    # Generate all 8 directions (E, SE, S, SW, W, NW, N, NE)
+    se_cols = [rot45_cw_rotsprite(c) for c in east_cols]
+    rows_8 = [
+        east_cols,                           # 0: E  (0 deg)
+        se_cols,                             # 1: SE (45 deg)
+        [rot90_cw(c) for c in east_cols],    # 2: S  (90 deg)
+        [rot90_cw(c) for c in se_cols],      # 3: SW (135 deg)
+        [rot180(c) for c in east_cols],      # 4: W  (180 deg)
+        [rot180(c) for c in se_cols],        # 5: NW (225 deg)
+        [rot270_cw(c) for c in east_cols],   # 6: N  (270 deg)
+        [rot270_cw(c) for c in se_cols],     # 7: NE (315 deg)
+    ]
+
+    cols_n = len(east_cols)
+    sheet_w = CELL * cols_n
+    sheet_h = CELL * 8
+    sheet = [[(0, 0, 0, 0) for _ in range(sheet_w)] for _ in range(sheet_h)]
+
+    for ri, row_cells in enumerate(rows_8):
+        for ci, cell in enumerate(row_cells):
+            oy = ri * CELL
+            ox = ci * CELL
+            for y in range(CELL):
+                sheet[oy + y][ox:ox + CELL] = cell[y]
+
+    png_bytes = encode_png(sheet_w, sheet_h, sheet)
+    b64 = base64.b64encode(png_bytes).decode("ascii")
+
+    assets = [("marineChainsword", CELL, cols_n, b64,
+               '["idle", "walkA", "walkB", "wind", "slash", "recover"]')]
+    enemy_outputs = []
+    for etype, fname, cell_size, target_px in ENEMY_SPECS:
+        spath = os.path.join(ROOT, "tools", "sprite-sources", fname)
+        if not os.path.exists(spath):
+            continue
+        epng, esheet, esw, esh = compile_enemy_3x2(spath, cell_size, target_px, etype=etype)
+        eb64 = base64.b64encode(epng).decode("ascii")
+        key = "xeno_" + etype
+        assets.append((key, cell_size, 6, eb64,
+                       '["idle", "walkA", "walkB", "wind", "strike", "recover"]'))
+        enemy_outputs.append((etype, cell_size, epng, esheet, esw, esh))
+
+    asset_lines = "\n".join(f'  "{k}": "data:image/png;base64,{d}",' for k, _, _, d, _ in assets)
+    meta_lines = "\n".join(
+        f"""  "{k}": {{
+    cellW: {cs},
+    cellH: {cs},
+    cols: {cn},
+    rows: 8,
+    drawSize: {cs},
+    pivotX: {cs // 2},
+    pivotY: {cs // 2},
+    dirs: ["E", "SE", "S", "SW", "W", "NW", "N", "NE"],
+    frames: {fr},
+  }},"""
+        for k, cs, cn, _, fr in assets
+    )
+
+    js_body = f"""'use strict';
+/* ==========================================================================
+   sprite-assets.js — INLINED SPRITE BANK  (generated)
+
+   Data-URI PNG sprite sheets so the game keeps running from a bare
+   file://index.html with no asset server and no CORS problems.
+
+   DO NOT EDIT BY HAND. Regenerate with:
+
+       python3 tools/build-sprites.py
+   ========================================================================== */
+
+window.SPRITE_ASSETS = {{
+{asset_lines}
+}};
+
+window.SPRITE_META = {{
+{meta_lines}
+}};
+"""
+    return png_bytes, sheet, sheet_w, sheet_h, js_body, enemy_outputs
+
+
+def write_preview(sheet, sw, sh, cell_size=CELL, out_path=OUT_PREVIEW):
+    """Write a 2x nearest-neighbor preview over #141820 with faint 1px grid lines."""
+    pw, ph = sw * 2, sh * 2
+    prev = [[(20, 24, 32, 255) for _ in range(pw)] for _ in range(ph)]
+    for y in range(sh):
+        for x in range(sw):
+            r, g, b, a = sheet[y][x]
+            if a > 0:
+                col = (r, g, b, 255)
+                prev[y * 2][x * 2] = col
+                prev[y * 2][x * 2 + 1] = col
+                prev[y * 2 + 1][x * 2] = col
+                prev[y * 2 + 1][x * 2 + 1] = col
+    grid = (44, 52, 68, 255)
+    for cx in range(0, pw, cell_size * 2):
+        for y in range(ph):
+            prev[y][cx] = grid
+    for cy in range(0, ph, cell_size * 2):
+        for x in range(pw):
+            prev[cy][x] = grid
+    os.makedirs(os.path.dirname(out_path), exist_ok=True)
+    with open(out_path, "wb") as f:
+        f.write(encode_png(pw, ph, prev))
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--check", action="store_true", help="fail if js/sprite-assets.js is out of date")
+    args = ap.parse_args()
+
+    png_bytes, sheet, sw, sh, js_body, enemy_outputs = build()
+
+    if args.check:
+        cur = open(OUT_JS).read() if os.path.exists(OUT_JS) else ""
+        if cur != js_body:
+            sys.exit("js/sprite-assets.js is out of date — re-run tools/build-sprites.py")
+        print("up to date")
+        return
+
+    with open(OUT_JS, "w") as f:
+        f.write(js_body)
+    os.makedirs(os.path.dirname(OUT_PNG), exist_ok=True)
+    with open(OUT_PNG, "wb") as f:
+        f.write(png_bytes)
+    write_preview(sheet, sw, sh)
+    for etype, cell_size, epng, esheet, esw, esh in enemy_outputs:
+        epath = os.path.join(ART_DIR, f"enemy_{etype}_8dir_sheet.png")
+        ppath = os.path.join(ART_DIR, f"enemy_{etype}_8dir_preview.png")
+        with open(epath, "wb") as f:
+            f.write(epng)
+        write_preview(esheet, esw, esh, cell_size=cell_size, out_path=ppath)
+        print(f"  xeno_{etype}: {esw}x{esh} ({cell_size}px cell)")
+    print(f"wrote {os.path.relpath(OUT_JS, ROOT)} ({sw}x{sh} PNG -> {len(png_bytes)/1024:.1f} KiB, {len(js_body)/1024:.1f} KiB JS)")
+
+
+if __name__ == "__main__":
+    main()

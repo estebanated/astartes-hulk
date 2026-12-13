@@ -599,6 +599,10 @@ class Xeno {
     this.blocked = 0;
     this.birth = 0.34;
     this.stepPhase = Math.random() * TAU;
+    this.walkPhase = Math.random();
+    this.attackAnim = 0;
+    this.attackDur = 0.285;
+    this.attackCd = 0;
     this.spawnFromNest = false;
     this.nest = null;           // the chimney that birthed this one, if any
     this.scanned = false;
@@ -852,6 +856,8 @@ class Xeno {
     const big = po.shock > 0;
     this.pounces++;
     this.pounceCd = U.rand(po.cd[0], po.cd[1]);
+    this.attackAnim = 0.13;
+    this.attackDur = 0.285;
 
     if (big) {
       g.ring(this.x, this.y, '#c98cff', po.shock, 0.42, 5);
@@ -893,6 +899,10 @@ class Xeno {
     this.roarCd -= dt;
     if (this.pounceCd > 0) this.pounceCd -= dt;
     this.stepPhase += dt * (2 + Math.hypot(this.vx, this.vy) * 0.02);
+    const moveSp = Math.hypot(this.vx, this.vy);
+    if (moveSp > 10) this.walkPhase = (this.walkPhase + dt * (moveSp / 150) * 3.4) % 1;
+    if (this.attackAnim > 0) this.attackAnim = Math.max(0, this.attackAnim - dt);
+    if (this.attackCd > 0) this.attackCd = Math.max(0, this.attackCd - dt);
 
     if (this.birth > 0) {
       this.birth -= dt;
@@ -1070,6 +1080,8 @@ class Xeno {
           Math.cos(a) * ranged.speed, Math.sin(a) * ranged.speed, false, 'spine', this);
         this.fireCd = ranged.cd + U.rand(-0.3, 0.6);
         this.gunKick = 0.16;
+        this.attackDur = 0.285;
+        this.attackAnim = 0.23;
         this.vx -= Math.cos(a) * 40;
         this.vy -= Math.sin(a) * 40;
         SND.spine();
@@ -1088,6 +1100,8 @@ class Xeno {
       /* ------------------------------------------------- carnifex bellow */
       if (this.def.mass > 3 && this.roarCd <= 0 && distToPlayer < 420) {
         this.roarCd = U.rand(8, 13);
+        this.attackDur = 0.42;
+        this.attackAnim = 0.42;
         g.shake(10);
         SND.screech(true);
         g.gore(this.x, this.y - 14, 0, -1, 14, '#6d43a8');
@@ -1168,6 +1182,11 @@ class Xeno {
       if (door && door.solid) {
         door.hit(dt * 9 + 0.02, g);
         this.blocked += dt;
+        if (this.attackAnim <= 0 && this.attackCd <= 0) {
+          this.attackDur = 0.285;
+          this.attackAnim = 0.285;
+          this.attackCd = 0.42;
+        }
       }
     }
     const minMove = 24 * dt;
@@ -1189,6 +1208,13 @@ class Xeno {
       : (moving ? Math.atan2(this.vy, this.vx) : this.facing);
     const turn = this.state === 'hunt' ? 8 : 3;
     this.facing = U.angApproach(this.facing, want, turn * dt);
+
+    if (!p.dead && this.state === 'hunt' && this.birth <= 0 &&
+        distToPlayer < this.r + p.r + 22 && this.attackAnim <= 0 && this.attackCd <= 0) {
+      this.attackDur = 0.285;
+      this.attackAnim = 0.285;
+      this.attackCd = 0.44;
+    }
 
     /* ------------------------------------------------------- contact kill */
     if (!p.dead && distToPlayer < this.r + p.r - 1 && this.birth <= 0) {

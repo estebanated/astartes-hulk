@@ -3,6 +3,7 @@
 #   ./_smoke.sh [frames] [render]
 set -u
 cd "$(dirname "$0")"
+python3 tools/build-sprites.py --check || { echo "FAIL — js/sprite-assets.js is out of date"; exit 1; }
 FRAMES="${1:-1500}"
 RENDER="${2:-6}"
 OUT="$TMPDIR/astartes-smoke.html"
@@ -11,7 +12,7 @@ CHROME="/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
 
 "$CHROME" --headless=new --disable-gpu --no-sandbox \
   --autoplay-policy=no-user-gesture-required \
-  --virtual-time-budget=10000 \
+  --virtual-time-budget=20000 \
   --dump-dom "file://$PWD/_smoke.html#frames=$FRAMES&render=$RENDER" 2>/dev/null > "$OUT"
 
 python3 - "$OUT" <<'PY'
@@ -27,11 +28,12 @@ data = json.loads(html.unescape(m.group(1)))
 for entry in data['log']:
     print(json.dumps(entry))
 errs = data['errors']
+assertions = data.get('assertions', 0)
 print()
 if errs:
-    print(f"FAIL — {len(errs)} error(s)")
+    print(f"FAIL — {len(errs)} error(s) across {assertions} assertions")
     for e in errs[:10]:
         print('  ' + e[:400])
     sys.exit(1)
-print("PASS — no runtime errors")
+print(f"PASS — no runtime errors ({assertions} assertions)")
 PY
