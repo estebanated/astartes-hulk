@@ -2095,12 +2095,14 @@
     }
 
     const dims = {};
+    const wantCols = { marineChainsword: 12, marineBolter: 12, marineMelta: 12, marineDead: 6 };
     for (let i = 0; i < keys.length; i++) {
       const k = keys[i];
       const meta = window.SPRITE_META[k];
       const entry = g.renderer.sprites[k];
       check('sprite.' + k + '.meta', !!meta);
       check('sprite.' + k + '.ready', !!(entry && entry.ready && entry.flash));
+      if (wantCols[k]) check('sprite.' + k + '.cols', meta && meta.cols === wantCols[k], meta && meta.cols);
       if (meta && entry && entry.ready) {
         check('sprite.' + k + '.natSize',
           entry.img.naturalWidth === meta.cellW * meta.cols &&
@@ -2129,17 +2131,25 @@
     p.owned.sword = true;
     const pStates = [
       { vx: 0, vy: 0, swing: 0, invuln: 0 },
-      { vx: 120, vy: 0, swing: 0, invuln: 0 },
-      { vx: 0, vy: 0, swing: 0.27, invuln: 0 },
-      { vx: 0, vy: 0, swing: 0.16, invuln: 0 },
-      { vx: 0, vy: 0, swing: 0.04, invuln: 0 },
-      { vx: 0, vy: 0, swing: 0, invuln: 0.02 },
+      { vx: 120, vy: 0, stepPhase: 0.05 },
+      { vx: 120, vy: 0, stepPhase: 0.20 },
+      { vx: 120, vy: 0, stepPhase: 0.55 },
+      { vx: 120, vy: 0, stepPhase: 0.70 },
+      { vx: 0, vy: 0, swing: 0.275 },
+      { vx: 0, vy: 0, swing: 0.245 },
+      { vx: 0, vy: 0, swing: 0.215 },
+      { vx: 0, vy: 0, swing: 0.175 },
+      { vx: 0, vy: 0, swing: 0.145 },
+      { vx: 0, vy: 0, swing: 0.10 },
+      { vx: 0, vy: 0, swing: 0.03 },
+      { vx: 0, vy: 0, invuln: 0.02 },
     ];
     let marineDraws = 0, marineMinPx = Infinity;
     const drawMarineBox = (box, st) => {
       p.vx = st.vx; p.vy = st.vy; p.swing = st.swing || 0; p.invuln = st.invuln || 0;
+      p.stepPhase = st.stepPhase || 0;
       p.muzzle = st.muzzle || 0; p.recoil = st.recoil || 0; p.meltaFlash = st.meltaFlash || 0;
-      p.reload = st.reload || 0; p.reloadWeapon = st.reloadWeapon || '';
+      p.reload = st.reload || 0; p.reloadTotal = st.reloadTotal || 0; p.reloadWeapon = st.reloadWeapon || '';
       ctx.save();
       ctx.setTransform(1, 0, 0, 1, 0, 0);
       ctx.clearRect(640 - (box >> 1), 360 - (box >> 1), box, box);
@@ -2168,10 +2178,14 @@
       p.owned[weap] = true;
       const fStates = [
         { vx: 0, vy: 0 },
-        { vx: 120, vy: 0 },
+        { vx: 120, vy: 0, stepPhase: 0.20 },
         { vx: 0, vy: 0, muzzle: 0.05 },
-        { vx: 0, vy: 0, recoil: 0.8 },
-        { vx: 0, vy: 0, reload: 0.5, reloadWeapon: weap },
+        { vx: 0, vy: 0, muzzle: 0.015 },
+        { vx: 0, vy: 0, recoil: 0.50 },
+        { vx: 0, vy: 0, recoil: 0.20 },
+        { vx: 0, vy: 0, reload: 0.9, reloadTotal: 1.0, reloadWeapon: weap },
+        { vx: 0, vy: 0, reload: 0.5, reloadTotal: 1.0, reloadWeapon: weap },
+        { vx: 0, vy: 0, reload: 0.1, reloadTotal: 1.0, reloadWeapon: weap },
         { vx: 0, vy: 0, invuln: 0.02 },
       ];
       for (let dir = 0; dir < 8; dir++) {
@@ -2184,7 +2198,7 @@
       }
     }
     p.weapon = 'sword';
-    p.muzzle = 0; p.recoil = 0; p.meltaFlash = 0; p.reload = 0; p.invuln = 0;
+    p.stepPhase = 0; p.muzzle = 0; p.recoil = 0; p.meltaFlash = 0; p.reload = 0; p.reloadTotal = 0; p.invuln = 0;
 
     let xenoDraws = 0;
     for (let i = 0; i < keys.length; i++) {
@@ -2250,7 +2264,7 @@
 
     let marineDeadDraws = 0;
     if (g.renderer.sprites.marineDead) {
-      const deadTimes = [0.05, 0.20, 0.60];
+      const deadTimes = [0.02, 0.10, 0.18, 0.26, 0.34, 0.50];
       p.dead = true; p.gibbed = false;
       for (let dir = 0; dir < 8; dir++) {
         for (let si = 0; si < deadTimes.length; si++) {

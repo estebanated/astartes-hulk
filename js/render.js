@@ -2086,35 +2086,50 @@ class Renderer {
         aimAng = p.dashDir + frac * TAU;
       }
       const row = ((Math.round(aimAng / (Math.PI / 4)) % 8) + 8) % 8;
-      const walkSeq = [1, 0, 2, 0];
+      const walkSeq = [1, 2, 1, 0, 3, 4, 3, 0];
+      const walkCol = () => walkSeq[Math.floor(p.stepPhase * 8) & 7];
 
       let col = 0;
       if (p.dead) {
-        col = p.deadTimer < 0.14 ? 0 : (p.deadTimer < 0.30 ? 1 : 2);
+        const dt = p.deadTimer;
+        col = dt < 0.07 ? 0 : dt < 0.14 ? 1 : dt < 0.22 ? 2 : dt < 0.30 ? 3 : dt < 0.39 ? 4 : 5;
       } else if (p.weapon === 'sword') {
         if (p.swing > 0) {
           const total = PLAYER.swingWind + PLAYER.swingActive + PLAYER.swingRec;
           const t = 1 - p.swing / total;
           const w0 = PLAYER.swingWind / total;
           const w1 = (PLAYER.swingWind + PLAYER.swingActive) / total;
-          if (t < w0) col = 3;
-          else if (t < w1) col = 4;
-          else col = 5;
+          if (t < w0 * 0.5) col = 5;
+          else if (t < w0) col = 6;
+          else if (t < w0 + (w1 - w0) / 3) col = 7;
+          else if (t < w0 + (w1 - w0) * (2 / 3)) col = 8;
+          else if (t < w1) col = 9;
+          else if (t < (w1 + 1) * 0.5) col = 10;
+          else col = 11;
         } else if (p.dash > 0 && p.dashSpin) {
-          col = 4;
+          const frac = 1 - U.clamp01(p.dash / PLAYER.dashTime);
+          col = 7 + (Math.floor(frac * 6) % 3);
         } else if (p.moving) {
-          col = walkSeq[Math.floor(p.stepPhase * 4) & 3];
+          col = walkCol();
         }
       } else if (p.weapon === 'bolter') {
-        if (p.reload > 0 && p.reloadWeapon === 'bolter') col = 5;
-        else if (p.muzzle > 0) col = 3;
-        else if (p.recoil > 0.35) col = 4;
-        else if (p.moving) col = walkSeq[Math.floor(p.stepPhase * 4) & 3];
+        if (p.reload > 0 && p.reloadWeapon === 'bolter') {
+          const u = 1 - U.clamp01(p.reload / (p.reloadTotal || PLAYER.reloadTime));
+          col = u < 0.24 ? 9 : (u < 0.74 ? 10 : 11);
+        } else if (p.muzzle > 0.025) col = 5;
+        else if (p.muzzle > 0 || p.recoil > 0.65) col = 6;
+        else if (p.recoil > 0.35) col = 7;
+        else if (p.recoil > 0.14) col = 8;
+        else if (p.moving) col = walkCol();
       } else if (p.weapon === 'melta') {
-        if (p.reload > 0 && p.reloadWeapon === 'melta') col = 5;
-        else if (p.muzzle > 0) col = 3;
-        else if (p.meltaFlash > 0 || p.recoil > 0.25) col = 4;
-        else if (p.moving) col = walkSeq[Math.floor(p.stepPhase * 4) & 3];
+        if (p.reload > 0 && p.reloadWeapon === 'melta') {
+          const u = 1 - U.clamp01(p.reload / (p.reloadTotal || PLAYER.meltaReloadTime));
+          col = u < 0.24 ? 9 : (u < 0.74 ? 10 : 11);
+        } else if (p.muzzle > 0.045) col = 5;
+        else if (p.muzzle > 0 || p.meltaFlash > 0.08) col = 6;
+        else if (p.meltaFlash > 0 || p.recoil > 0.30) col = 7;
+        else if (p.recoil > 0.10) col = 8;
+        else if (p.moving) col = walkCol();
       }
 
       const m = spr.meta;

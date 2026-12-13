@@ -41,6 +41,9 @@ ENEMY_SPECS = [
 
 ENEMY_CORPSE_SOURCE = "enemy_corpses_sheet.jpg"
 MARINE_DEAD_SOURCE = "marine_style_b_dead_sheet.jpg"
+MARINE_INB_MELEE_DEAD = "marine_inbetweens_melee_dead.jpg"
+MARINE_INB_FIREARMS = "marine_inbetweens_firearms.jpg"
+MARINE_INB_OVERRIDES = {}
 ENEMY_CORPSE_SPECS = [
     ("gaunt",      56,  36),
     ("hormagaunt", 72,  46),
@@ -240,26 +243,22 @@ def clean_stray_pixels(cell):
     return out
 
 
-def synthesize_walk_frame(idle_cell, step_side):
+def synthesize_walk_frame(idle_cell, step_side, reach=6, bob_mag=1):
     """
     Create a crisp walk-stride frame from the idle cell.
-    step_side = -1: upper/left boot forward, lower/right boot back (+ bob)
-    step_side = +1: lower/right boot forward, upper/left boot back (+ bob)
+    step_side = -1: upper/left boot forward; step_side = +1: lower/right boot forward.
     """
     h = len(idle_cell)
     w = len(idle_cell[0])
-    # Subtle 1px lateral stride rock of the torso
-    bob_y = 1 if step_side > 0 else -1
+    bob_y = (bob_mag if step_side > 0 else -bob_mag) if bob_mag else 0
     out = [[(0, 0, 0, 0) for _ in range(w)] for _ in range(h)]
 
-    # Boot pixel stamps drawn beneath the torso/pauldrons
     OUTLINE = (8, 10, 16, 255)
     DARK_BLUE = (22, 42, 88, 255)
     MID_BLUE = (36, 72, 148, 255)
     HI_BLUE = (72, 118, 204, 255)
 
     def draw_boot(cx, cy):
-        # Chunky armored Space Marine sabaton peeking out from beneath the chest
         pts = [
             (0, -2, OUTLINE), (1, -2, OUTLINE), (2, -2, OUTLINE), (3, -2, OUTLINE), (4, -2, OUTLINE),
             (-1, -1, OUTLINE), (0, -1, DARK_BLUE), (1, -1, MID_BLUE), (2, -1, HI_BLUE), (3, -1, MID_BLUE), (4, -1, DARK_BLUE), (5, -1, OUTLINE),
@@ -273,15 +272,13 @@ def synthesize_walk_frame(idle_cell, step_side):
             if 0 <= tx < w and 0 <= ty < h:
                 out[ty][tx] = col
 
-    # Forward-stepping boot peeks into the open chest/hip gap relative to cell center
     half_w = w // 2
     half_h = h // 2
     if step_side < 0:
-        draw_boot(half_w + 6, half_h - 3)
+        draw_boot(half_w + reach, half_h - 3)
     else:
-        draw_boot(half_w + 6, half_h + 3)
+        draw_boot(half_w + reach, half_h + 3)
 
-    # Composite the marine body on top with 1px stride rock
     for y in range(h):
         sy = y - bob_y
         if 0 <= sy < h:
@@ -290,6 +287,16 @@ def synthesize_walk_frame(idle_cell, step_side):
                 if px[3] > 0:
                     out[y][x] = px
     return out
+
+
+def synthesize_walk_frames(idle_cell):
+    """Return 4 walk-stride keyframes: [walkA1 (passing L), walkA2 (peak L), walkB1 (passing R), walkB2 (peak R)]."""
+    return [
+        synthesize_walk_frame(idle_cell, -1, reach=3, bob_mag=0),
+        synthesize_walk_frame(idle_cell, -1, reach=6, bob_mag=1),
+        synthesize_walk_frame(idle_cell,  1, reach=3, bob_mag=0),
+        synthesize_walk_frame(idle_cell,  1, reach=6, bob_mag=1),
+    ]
 
 
 def epx_2x(img):
@@ -622,8 +629,135 @@ def compile_enemy_corpses_3x2(src_path):
     return out
 
 
-def compile_marine_dead_1x3(src_path, cell_size=84):
-    """Compile a 1x3 East-facing Space Marine death strip (stagger, fall, dead) into 8x3."""
+def _grid_boxes_4x2(w, h, fg):
+    """Split a 4x2 sheet into 8 (x0, x1, y0, y1) bounding regions via projection valleys."""
+    row_counts = [sum(fg[y * w:(y + 1) * w]) for y in range(h)]
+    split_y = split_projection_valley(row_counts, int(h * 0.35), int(h * 0.65))
+    boxes = []
+    for ry0, ry1 in ((0, split_y), (split_y, h)):
+        col_counts = [0] * w
+        for y in range(ry0, ry1):
+            base = y * w
+            for x in range(w):
+                if fg[base + x]:
+                    col_counts[x] += 1
+        sx1 = split_projection_valley(col_counts, int(w * 0.16), int(w * 0.34))
+        sx2 = split_projection_valley(col_counts, int(w * 0.41), int(w * 0.59))
+        sx3 = split_projection_valley(col_counts, int(w * 0.66), int(w * 0.84))
+        boxes.extend([(0, sx1, ry0, ry1), (sx1, sx2, ry0, ry1), (sx2, sx3, ry0, ry1), (sx3, w, ry0, ry1)])
+    return boxes
+
+
+def _cell_blue_bounds(cell):
+    """Return (bx0, bx1, by0, by1, bh, by_mid) of cobalt-blue power armor inside an RGBA cell."""
+    pts = []
+    all_pts = []
+    for y, row in enumerate(cell):
+        for x, (r, g, b, a) in enumerate(row):
+            if a > 0:
+                all_pts.append((x, y))
+                if b > r + 25 and b > 65:
+                    pts.append((x, y))
+    if len(pts) < 20:
+        pts = all_pts
+    xs = [p[0] for p in pts]
+    ys = [p[1] for p in pts]
+    bx0, bx1 = min(xs), max(xs)
+    by0, by1 = min(ys), max(ys)
+    return (bx0, bx1, by0, by1, by1 - by0 + 1, (by0 + by1) / 2.0)
+
+
+def _raw_box_armor_info(w, h, raw, fg, box, label, min_keep_floor=14):
+    """Filter speckles inside box and return full fg bbox + cobalt-blue armor bounds."""
+    x0, x1, y0, y1 = box
+    sub_w = max(1, x1 - x0)
+    sub_h = max(1, y1 - y0)
+    seen = bytearray(sub_w * sub_h)
+    comps = []
+    for ly in range(sub_h):
+        sy = y0 + ly
+        for lx in range(sub_w):
+            sx = x0 + lx
+            s_idx = sy * w + sx
+            l_idx = ly * sub_w + lx
+            if not fg[s_idx] or seen[l_idx]:
+                continue
+            q = deque([(lx, ly)])
+            seen[l_idx] = 1
+            pts = []
+            while q:
+                cx, cy = q.popleft()
+                pts.append((x0 + cx, y0 + cy))
+                for dy in (-1, 0, 1):
+                    for dx in (-1, 0, 1):
+                        if dx == 0 and dy == 0:
+                            continue
+                        nx, ny = cx + dx, cy + dy
+                        if 0 <= nx < sub_w and 0 <= ny < sub_h:
+                            nl = ny * sub_w + nx
+                            if not seen[nl] and fg[(y0 + ny) * w + (x0 + nx)]:
+                                seen[nl] = 1
+                                q.append((nx, ny))
+            comps.append(pts)
+    if not comps:
+        raise RuntimeError(f"{label}: empty box {box}")
+    max_len = max(len(c) for c in comps)
+    min_keep = max(min_keep_floor, int(max_len * 0.004))
+    kept = []
+    for c in comps:
+        if len(c) < min_keep:
+            for gx, gy in c:
+                fg[gy * w + gx] = 0
+        else:
+            kept.extend(c)
+    if not kept:
+        raise RuntimeError(f"{label}: all pixels filtered in {box}")
+    xs = [p[0] for p in kept]
+    ys = [p[1] for p in kept]
+    fx0, fx1 = min(xs), max(xs)
+    fy0, fy1 = min(ys), max(ys)
+    blue = []
+    for px, py in kept:
+        i = (py * w + px) * 3
+        r, g, b = raw[i], raw[i + 1], raw[i + 2]
+        if b > r + 25 and b > 65:
+            blue.append((px, py))
+    if len(blue) < 20:
+        blue = kept
+    bxs = [p[0] for p in blue]
+    bys = [p[1] for p in blue]
+    bx0, bx1 = min(bxs), max(bxs)
+    by0, by1 = min(bys), max(bys)
+    return (fx0, fx1, fy0, fy1, fx1 - fx0 + 1, fy1 - fy0 + 1,
+            bx0, bx1, by0, by1, by1 - by0 + 1, (by0 + by1) / 2.0)
+
+
+def _downsample_anchored_box(w, raw, fg, info, cell_size, scale, target_bx0, target_bymid, label, col_idx=0):
+    """Downsample a box locking blue-armor left edge & vertical center while preventing cell-border clipping."""
+    fx0, fx1, fy0, fy1, bw, bh, bx0, bx1, by0, by1, _, by_mid = info
+    half = cell_size / 2.0
+    use_scale = min(scale, (cell_size - 3.0) / max(1, bw, bh))
+    anc_x = bx0 + (half - target_bx0) / use_scale
+    anc_y = by_mid + (half - target_bymid) / use_scale
+    # Shift minimally inward only if wide slash arcs or sparks would otherwise touch border
+    min_cx = half + (fx0 - anc_x) * use_scale
+    max_cx = half + (fx1 - anc_x) * use_scale
+    if max_cx > cell_size - 2.0:
+        anc_x += (max_cx - (cell_size - 2.0)) / use_scale
+    elif min_cx < 1.0:
+        anc_x -= (1.0 - min_cx) / use_scale
+    min_cy = half + (fy0 - anc_y) * use_scale
+    max_cy = half + (fy1 - anc_y) * use_scale
+    if max_cy > cell_size - 2.0:
+        anc_y += (max_cy - (cell_size - 2.0)) / use_scale
+    elif min_cy < 1.0:
+        anc_y -= (1.0 - min_cy) / use_scale
+    anc_info = (fx0, fx1, fy0, fy1, bw, bh, anc_x, anc_y)
+    return _downsample_box_to_cell(w, len(raw) // (w * 3), raw, fg, anc_info, cell_size, use_scale, label, col_idx)
+
+
+def compile_marine_dead_1x3(src_path, cell_size=84, inb_path=None):
+    """Compile the 1x3 dead marine strip interleaved with Row 1 of marine_inbetweens_melee_dead.jpg into 8x6."""
     w, h, raw = decode_rgb(src_path)
     global BG_TOL
     prev_tol = BG_TOL
@@ -638,23 +772,65 @@ def compile_marine_dead_1x3(src_path, cell_size=84):
     sx2 = split_projection_valley(col_counts, int(w * 0.56), int(w * 0.78))
     boxes = [(0, sx1, 0, h), (sx1, sx2, 0, h), (sx2, w, 0, h)]
 
-    frame_infos = [
-        _extract_box_info(w, h, fg, b, f"marineDead_{ci}", min_keep_floor=18)
-        for ci, b in enumerate(boxes)
-    ]
-    max_any_dim = max(max(fi[4], fi[5]) for fi in frame_infos)
+    orig_infos = [_raw_box_armor_info(w, h, raw, fg, b, f"marineDead_{ci}") for ci, b in enumerate(boxes)]
+    max_any_dim = max(max(fi[4], fi[5]) for fi in orig_infos)
     # Match live Ultramarine shoulder-to-shoulder torso scale (~35px, accounting for col 0 spark)
-    scale = min(41.0 / max(1, frame_infos[0][5]), (cell_size - 6) / max(1, max_any_dim))
+    orig_scale = min(41.0 / max(1, orig_infos[0][5]), (cell_size - 6) / max(1, max_any_dim))
 
-    east_cols = [
-        _downsample_box_to_cell(w, h, raw, fg, fi, cell_size, scale, "marineDead", ci)
-        for ci, fi in enumerate(frame_infos)
-    ]
-    return _build_8dir_sheet(east_cols, cell_size)
+    def to_centered_cell(sw, sh, sraw, sfg, sinfo, sc, ci):
+        fx0, fx1, fy0, fy1, bw, bh = sinfo[:6]
+        half = cell_size / 2.0
+        # Center on blue armor + body midpoint, clamped safely inside margin
+        bx0, bx1, by0, by1 = sinfo[6], sinfo[7], sinfo[8], sinfo[9]
+        anc_x = 0.5 * ((bx0 + bx1) / 2.0) + 0.5 * ((fx0 + fx1) / 2.0)
+        anc_y = 0.5 * ((by0 + by1) / 2.0) + 0.5 * ((fy0 + fy1) / 2.0)
+        max_cx = half + (fx1 - anc_x) * sc
+        min_cx = half + (fx0 - anc_x) * sc
+        if max_cx > cell_size - 2.0:
+            anc_x += (max_cx - (cell_size - 2.0)) / sc
+        elif min_cx < 1.0:
+            anc_x -= (1.0 - min_cx) / sc
+        max_cy = half + (fy1 - anc_y) * sc
+        min_cy = half + (fy0 - anc_y) * sc
+        if max_cy > cell_size - 2.0:
+            anc_y += (max_cy - (cell_size - 2.0)) / sc
+        elif min_cy < 1.0:
+            anc_y -= (1.0 - min_cy) / sc
+        return _downsample_box_to_cell(sw, sh, sraw, sfg, (fx0, fx1, fy0, fy1, bw, bh, anc_x, anc_y),
+                                       cell_size, sc, "marineDead", ci)
+
+    c_hit = to_centered_cell(w, h, raw, fg, orig_infos[0], orig_scale, 0)
+    c_dead = to_centered_cell(w, h, raw, fg, orig_infos[2], orig_scale, 4)
+
+    if inb_path and os.path.exists(inb_path):
+        iw, ih, iraw = decode_rgb(inb_path)
+        prev_tol = BG_TOL
+        BG_TOL = 28
+        try:
+            ifg = border_flood_mask(iw, ih, iraw)
+        finally:
+            BG_TOL = prev_tol
+        iboxes = MARINE_INB_OVERRIDES.get("melee_dead") or _grid_boxes_4x2(iw, ih, ifg)
+        r1_infos = [_raw_box_armor_info(iw, ih, iraw, ifg, iboxes[4 + k], f"marineDead_inb_{k}") for k in range(4)]
+        inb_scale = min(
+            orig_scale * (orig_infos[0][10] / max(1, r1_infos[0][10])),
+            (cell_size - 6) / max(max(fi[4], fi[5]) for fi in r1_infos),
+        )
+        c_stagger = to_centered_cell(iw, ih, iraw, ifg, r1_infos[0], inb_scale, 1)
+        c_buckle = to_centered_cell(iw, ih, iraw, ifg, r1_infos[1], inb_scale, 2)
+        c_impact = to_centered_cell(iw, ih, iraw, ifg, r1_infos[2], inb_scale, 3)
+        c_settled = to_centered_cell(iw, ih, iraw, ifg, r1_infos[3], inb_scale, 5)
+        east_cols = [c_hit, c_stagger, c_buckle, c_impact, c_dead, c_settled]
+    else:
+        c_fall = to_centered_cell(w, h, raw, fg, orig_infos[1], orig_scale, 1)
+        east_cols = [c_hit, c_fall, c_dead]
+
+    png_bytes, sheet, sheet_w, sheet_h = _build_8dir_sheet(east_cols, cell_size)
+    return png_bytes, sheet, sheet_w, sheet_h, len(east_cols)
 
 
-def compile_marine_2x2(src_path, key, cell_size=84):
-    """Compile a 2x2 East-facing marine firearm sheet (idle, fire, recoil, reload) into 8x6."""
+def compile_marine_2x2(src_path, key, cell_size=84, inb_path=None):
+    """Compile a 2x2 East-facing marine firearm sheet (plus 4x2 in-betweens) into 8x12 (or 8x6)."""
     w, h, raw = decode_rgb(src_path)
     global BG_TOL
     prev_tol = BG_TOL
@@ -800,33 +976,39 @@ def compile_marine_2x2(src_path, key, cell_size=84):
         base_4.append(cell)
 
     f_idle, f_fire, f_recoil, f_reload = base_4
-    f_walk_a = synthesize_walk_frame(f_idle, -1)
-    f_walk_b = synthesize_walk_frame(f_idle, 1)
-    east_cols = [f_idle, f_walk_a, f_walk_b, f_fire, f_recoil, f_reload]
+    wA1, wA2, wB1, wB2 = synthesize_walk_frames(f_idle)
+    if inb_path and os.path.exists(inb_path):
+        iw, ih, iraw = decode_rgb(inb_path)
+        prev_tol = BG_TOL
+        BG_TOL = 28
+        try:
+            ifg = border_flood_mask(iw, ih, iraw)
+        finally:
+            BG_TOL = prev_tol
+        iboxes = MARINE_INB_OVERRIDES.get("firearms") or _grid_boxes_4x2(iw, ih, ifg)
+        row_off = 0 if key == "marineBolter" else 4
+        r_infos = [_raw_box_armor_info(iw, ih, iraw, ifg, iboxes[row_off + k], f"{key}_inb_{k}") for k in range(4)]
+        idle_bx0, _, _, _, idle_bh, idle_bymid = _cell_blue_bounds(f_idle)
+        inb_bh = sorted(fi[10] for fi in r_infos)[1]
+        inb_scale = idle_bh / max(1, inb_bh)
+        kick_x = (-1.0, -1.5, 0.0, 0.0)
+        inb_4 = [
+            _downsample_anchored_box(
+                iw, iraw, ifg, r_infos[k], cell_size, inb_scale,
+                idle_bx0 + kick_x[k], idle_bymid, key, col_idx=6 + k,
+            )
+            for k in range(4)
+        ]
+        f_fire2, f_recoil2, f_reload1, f_reload3 = inb_4
+        east_cols = [
+            f_idle, wA1, wA2, wB1, wB2,
+            f_fire, f_fire2, f_recoil, f_recoil2, f_reload1, f_reload, f_reload3,
+        ]
+    else:
+        east_cols = [f_idle, wA2, wB2, f_fire, f_recoil, f_reload]
 
-    se_cols = [rot45_cw_rotsprite(c) for c in east_cols]
-    rows_8 = [
-        east_cols,
-        se_cols,
-        [rot90_cw(c) for c in east_cols],
-        [rot90_cw(c) for c in se_cols],
-        [rot180(c) for c in east_cols],
-        [rot180(c) for c in se_cols],
-        [rot270_cw(c) for c in east_cols],
-        [rot270_cw(c) for c in se_cols],
-    ]
-    sheet_w = cell_size * 6
-    sheet_h = cell_size * 8
-    sheet = [[(0, 0, 0, 0) for _ in range(sheet_w)] for _ in range(sheet_h)]
-    for ri, row_cells in enumerate(rows_8):
-        for ci, cell in enumerate(row_cells):
-            oy = ri * cell_size
-            ox = ci * cell_size
-            for y in range(cell_size):
-                sheet[oy + y][ox:ox + cell_size] = cell[y]
-
-    png_bytes = encode_png(sheet_w, sheet_h, sheet)
-    return png_bytes, sheet, sheet_w, sheet_h, cell_size
+    png_bytes, sheet, sheet_w, sheet_h = _build_8dir_sheet(east_cols, cell_size)
+    return png_bytes, sheet, sheet_w, sheet_h, cell_size, len(east_cols)
 
 
 def build():
@@ -841,11 +1023,39 @@ def build():
     f_slash = extract_cell(w, h, raw, fg, SOURCE_FRAMES[2])
     f_recover = extract_cell(w, h, raw, fg, SOURCE_FRAMES[3])
 
-    # Synthesize 2 walk-stride keyframes from idle
-    f_walk_a = synthesize_walk_frame(f_idle, -1)
-    f_walk_b = synthesize_walk_frame(f_idle, 1)
+    # Synthesize 4 walk-stride keyframes from idle (passing + peak per leg)
+    wA1, wA2, wB1, wB2 = synthesize_walk_frames(f_idle)
 
-    east_cols = [f_idle, f_walk_a, f_walk_b, f_wind, f_slash, f_recover]
+    melee_dead_path = os.path.join(ROOT, "tools", "sprite-sources", MARINE_INB_MELEE_DEAD)
+    if os.path.exists(melee_dead_path):
+        iw, ih, iraw = decode_rgb(melee_dead_path)
+        global BG_TOL
+        prev_tol = BG_TOL
+        BG_TOL = 28
+        try:
+            ifg = border_flood_mask(iw, ih, iraw)
+        finally:
+            BG_TOL = prev_tol
+        iboxes = MARINE_INB_OVERRIDES.get("melee_dead") or _grid_boxes_4x2(iw, ih, ifg)
+        r0_infos = [_raw_box_armor_info(iw, ih, iraw, ifg, iboxes[k], f"sword_inb_{k}") for k in range(4)]
+        idle_bx0, _, _, _, idle_bh, idle_bymid = _cell_blue_bounds(f_idle)
+        ref_bh = 0.5 * (r0_infos[0][10] + r0_infos[3][10])
+        sword_scale = idle_bh / max(1, ref_bh)
+        f_wind_in, f_slash_in, f_slash_out, f_recover_out = [
+            _downsample_anchored_box(
+                iw, iraw, ifg, r0_infos[k], CELL, sword_scale,
+                idle_bx0, idle_bymid, "marineChainsword", col_idx=5 + k,
+            )
+            for k in range(4)
+        ]
+        east_cols = [
+            f_idle, wA1, wA2, wB1, wB2,
+            f_wind_in, f_wind, f_slash_in, f_slash, f_slash_out, f_recover, f_recover_out,
+        ]
+        sword_frames = '["idle", "walkA1", "walkA2", "walkB1", "walkB2", "wind1", "wind2", "slash1", "slash2", "slash3", "recover1", "recover2"]'
+    else:
+        east_cols = [f_idle, wA2, wB2, f_wind, f_slash, f_recover]
+        sword_frames = '["idle", "walkA", "walkB", "wind", "slash", "recover"]'
 
     # Verify nothing clips at the cell edge
     for ci, cell in enumerate(east_cols):
@@ -854,45 +1064,22 @@ def build():
                 if cell[y][x][3] > 0 and (x == 0 or x == CELL - 1 or y == 0 or y == CELL - 1):
                     print(f"warning: col {ci} touches cell border at ({x},{y})", file=sys.stderr)
 
-    # Generate all 8 directions (E, SE, S, SW, W, NW, N, NE)
-    se_cols = [rot45_cw_rotsprite(c) for c in east_cols]
-    rows_8 = [
-        east_cols,                           # 0: E  (0 deg)
-        se_cols,                             # 1: SE (45 deg)
-        [rot90_cw(c) for c in east_cols],    # 2: S  (90 deg)
-        [rot90_cw(c) for c in se_cols],      # 3: SW (135 deg)
-        [rot180(c) for c in east_cols],      # 4: W  (180 deg)
-        [rot180(c) for c in se_cols],        # 5: NW (225 deg)
-        [rot270_cw(c) for c in east_cols],   # 6: N  (270 deg)
-        [rot270_cw(c) for c in se_cols],     # 7: NE (315 deg)
-    ]
-
     cols_n = len(east_cols)
-    sheet_w = CELL * cols_n
-    sheet_h = CELL * 8
-    sheet = [[(0, 0, 0, 0) for _ in range(sheet_w)] for _ in range(sheet_h)]
-
-    for ri, row_cells in enumerate(rows_8):
-        for ci, cell in enumerate(row_cells):
-            oy = ri * CELL
-            ox = ci * CELL
-            for y in range(CELL):
-                sheet[oy + y][ox:ox + CELL] = cell[y]
-
-    png_bytes = encode_png(sheet_w, sheet_h, sheet)
+    png_bytes, sheet, sheet_w, sheet_h = _build_8dir_sheet(east_cols, CELL)
     b64 = base64.b64encode(png_bytes).decode("ascii")
 
-    assets = [("marineChainsword", CELL, cols_n, b64,
-               '["idle", "walkA", "walkB", "wind", "slash", "recover"]')]
+    assets = [("marineChainsword", CELL, cols_n, b64, sword_frames)]
+    firearms_path = os.path.join(ROOT, "tools", "sprite-sources", MARINE_INB_FIREARMS)
     variant_outputs = []
     for vkey, fname, out_stem in MARINE_VARIANTS:
         vpath = os.path.join(ROOT, "tools", "sprite-sources", fname)
         if not os.path.exists(vpath):
             continue
-        vpng, vsheet, vsw, vsh, vcell = compile_marine_2x2(vpath, vkey)
+        vpng, vsheet, vsw, vsh, vcell, vcols = compile_marine_2x2(vpath, vkey, inb_path=firearms_path)
         vb64 = base64.b64encode(vpng).decode("ascii")
-        assets.append((vkey, vcell, 6, vb64,
-                       '["idle", "walkA", "walkB", "fire", "recoil", "reload"]'))
+        vframes = ('["idle", "walkA1", "walkA2", "walkB1", "walkB2", "fire1", "fire2", "recoil1", "recoil2", "reload1", "reload2", "reload3"]'
+                   if vcols == 12 else '["idle", "walkA", "walkB", "fire", "recoil", "reload"]')
+        assets.append((vkey, vcell, vcols, vb64, vframes))
         variant_outputs.append((vkey, out_stem, vcell, vpng, vsheet, vsw, vsh))
 
     enemy_outputs = []
@@ -919,9 +1106,11 @@ def build():
     dpath = os.path.join(ROOT, "tools", "sprite-sources", MARINE_DEAD_SOURCE)
     if os.path.exists(dpath):
         dcell = 84
-        dpng, dsheet, dsw, dsh = compile_marine_dead_1x3(dpath, dcell)
+        dpng, dsheet, dsw, dsh, dcols = compile_marine_dead_1x3(dpath, dcell, inb_path=melee_dead_path)
         db64 = base64.b64encode(dpng).decode("ascii")
-        assets.append(("marineDead", dcell, 3, db64, '["stagger", "fall", "dead"]'))
+        dframes = ('["hit", "stagger", "buckle", "impact", "dead", "settled"]'
+                   if dcols == 6 else '["stagger", "fall", "dead"]')
+        assets.append(("marineDead", dcell, dcols, db64, dframes))
         dead_marine_output = (dcell, dpng, dsheet, dsw, dsh)
 
     asset_lines = "\n".join(f'  "{k}": "data:image/png;base64,{d}",' for k, _, _, d, _ in assets)
