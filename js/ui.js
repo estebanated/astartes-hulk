@@ -67,6 +67,14 @@ const UI = {
     return s + '</g></svg>';
   })(),
 
+  /** Return the Nano Banana 40k crest image when available, else fallback SVG. */
+  crestHTML() {
+    if (typeof window !== 'undefined' && window.UI_ASSETS && window.UI_ASSETS.crest) {
+      return '<img class="crest-img" src="' + window.UI_ASSETS.crest + '" alt="" draggable="false">';
+    }
+    return this.AQUILA;
+  },
+
   init(game) {
     this.game = game;
     this.el = {
@@ -166,7 +174,7 @@ const UI = {
     const crest = document.createElement('div');
     crest.className = 'crest';
     crest.setAttribute('aria-hidden', 'true');
-    crest.innerHTML = this.AQUILA;
+    crest.innerHTML = this.crestHTML();
 
     while (panel.firstChild) panel.removeChild(panel.firstChild);
     panel.appendChild(plate);

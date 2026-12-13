@@ -283,12 +283,16 @@
     document.body.appendChild(p);
   }
 
-  // a deterministic still for the play view (wait briefly for sprite Image decode if needed)
+  // a deterministic still for the play view (wait briefly for sprite + crest Image decode if needed)
   if (screen === 'play') {
     g.renderer.frame(g, 1 / 60);
     const spr = g.renderer.sprites && g.renderer.sprites.marineChainsword;
     if (spr && !spr.ready && spr.img) {
       spr.img.addEventListener('load', () => g.renderer.frame(g, 1 / 60), { once: true });
+    }
+    const cr = g.renderer.uiAssets && g.renderer.uiAssets.crest;
+    if (cr && !cr.ready && cr.img) {
+      cr.img.addEventListener('load', () => g.renderer.frame(g, 1 / 60), { once: true });
     }
   }
 
@@ -300,12 +304,14 @@
       const cb = crest.getBoundingClientRect();
       crest.style.width = (cb.width * k) + 'px';
       crest.style.height = (cb.height * k) + 'px';
-      crest.style.top = (-(17 * k)) + 'px';
-      const svg = crest.querySelector('svg');
-      if (svg) {
-        const sb = svg.getBoundingClientRect();
-        svg.style.width = (sb.width * k) + 'px';
-        svg.style.height = (sb.height * k) + 'px';
+      crest.style.top = (-(22 * k)) + 'px';
+      const emblem = crest.querySelector('.crest-img, svg');
+      if (emblem) {
+        const sb = emblem.getBoundingClientRect();
+        emblem.style.maxWidth = 'none';
+        emblem.style.maxHeight = 'none';
+        emblem.style.width = (sb.width * k) + 'px';
+        emblem.style.height = (sb.height * k) + 'px';
       }
     }
   }

@@ -2583,9 +2583,12 @@
     if (!hasBank || !hasMeta) return { ok: false };
 
     const keys = Object.keys(window.SPRITE_ASSETS);
+    const uiKeys = (typeof window.UI_ASSETS === 'object' && window.UI_ASSETS) ? Object.keys(window.UI_ASSETS) : [];
     const deadline = Date.now() + 2000;
     while (Date.now() < deadline) {
-      if (keys.every((k) => g.renderer.sprites[k] && g.renderer.sprites[k].ready && g.renderer.sprites[k].flash)) break;
+      const spritesOk = keys.every((k) => g.renderer.sprites[k] && g.renderer.sprites[k].ready && g.renderer.sprites[k].flash);
+      const uiOk = uiKeys.every((k) => g.renderer.uiAssets && g.renderer.uiAssets[k] && g.renderer.uiAssets[k].ready);
+      if (spritesOk && uiOk) break;
       await new Promise((r) => setTimeout(r, 20));
     }
 
@@ -2773,7 +2776,31 @@
       p.dead = false; p.deadTimer = 0;
     }
 
-    return { keys, dims, marineDraws, marineMinPx, xenoDraws, corpseDraws, marineDeadDraws };
+    const hasUiCrest = !!(typeof window.UI_ASSETS === 'object' && window.UI_ASSETS && window.UI_ASSETS.crest);
+    const uiCrestMeta = (typeof window.UI_META === 'object' && window.UI_META) ? window.UI_META.crest : null;
+    const uiCrestEntry = g.renderer.uiAssets && g.renderer.uiAssets.crest;
+    const domCrestImg = document.querySelector('.crest img.crest-img');
+    check('ui.crest.asset', hasUiCrest);
+    check('ui.crest.meta', !!(uiCrestMeta && uiCrestMeta.width > 0 && uiCrestMeta.height > 0));
+    check('ui.crest.ready', !!(uiCrestEntry && uiCrestEntry.ready));
+    if (uiCrestMeta && uiCrestEntry && uiCrestEntry.ready) {
+      check('ui.crest.natSize',
+        uiCrestEntry.img.naturalWidth === uiCrestMeta.width &&
+        uiCrestEntry.img.naturalHeight === uiCrestMeta.height,
+        uiCrestEntry.img.naturalWidth + 'x' + uiCrestEntry.img.naturalHeight);
+    }
+    check('ui.crest.dom', !!(domCrestImg && domCrestImg.complete && domCrestImg.naturalWidth > 0));
+    ctx.save();
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.clearRect(640 - 90, 0, 180, 60);
+    g.renderer.drawCrest(640, 1, 148);
+    ctx.restore();
+    const crestData = ctx.getImageData(640 - 80, 0, 160, 56).data;
+    let crestPx = 0;
+    for (let i = 3; i < crestData.length; i += 4) if (crestData[i] > 0) crestPx++;
+    check('ui.crest.hudDraw', crestPx > 100, crestPx);
+
+    return { keys, dims, marineDraws, marineMinPx, xenoDraws, corpseDraws, marineDeadDraws, crestPx };
   }
 
   /** Entering Deck 5's boss room seals & locks its bulkheads and locks on the Tyrant. */

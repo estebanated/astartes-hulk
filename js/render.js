@@ -606,6 +606,22 @@ class Renderer {
         this.sprites[key] = entry;
       }
     }
+
+    this.uiAssets = {};
+    if (typeof window !== 'undefined' && typeof Image !== 'undefined' && window.UI_ASSETS) {
+      const uiKeys = Object.keys(window.UI_ASSETS);
+      for (let i = 0; i < uiKeys.length; i++) {
+        const key = uiKeys[i];
+        const src = window.UI_ASSETS[key];
+        if (!src) continue;
+        const img = new Image();
+        const meta = (window.UI_META && window.UI_META[key]) || null;
+        const entry = { img, ready: false, meta };
+        img.onload = () => { entry.ready = true; };
+        img.src = src;
+        this.uiAssets[key] = entry;
+      }
+    }
   }
 
   /** Bake per-level state (decal layer, ceiling lamps, ambient tint). */
@@ -2794,9 +2810,21 @@ class Renderer {
     ctx.closePath();
   }
 
-  /** The winged skull, from the same path data as the menu crest. */
+  /** The winged skull bezel emblem: Nano Banana image when decoded, else Path2D fallback. */
   drawCrest(cx, y, width) {
     const ctx = this.ctx;
+    const asset = this.uiAssets && this.uiAssets.crest;
+    if (asset && asset.ready && asset.img && asset.img.naturalWidth > 0) {
+      const img = asset.img;
+      const h = width * (img.naturalHeight / img.naturalWidth);
+      ctx.save();
+      ctx.shadowColor = 'rgba(0,0,0,0.88)';
+      ctx.shadowBlur = 5;
+      ctx.shadowOffsetY = 2;
+      ctx.drawImage(img, cx - width / 2, y, width, h);
+      ctx.restore();
+      return;
+    }
     const C = U.crest;
     const k = width / C.w;
     ctx.save();
@@ -2890,7 +2918,7 @@ class Renderer {
       ctx.closePath(); ctx.fill();
     }
 
-    this.drawCrest(W / 2, 0, 124);
+    this.drawCrest(W / 2, 1, 148);
   }
 
   drawHUD(g) {
