@@ -29,9 +29,10 @@ const PLAYER = {
   // throws everything close off its feet.
   dashBurstRange: 46,   // px from the marine's centre
   dashBurstForce: 620,  // px/s radial shove
-  // The chainsword power-up turns that opening beat into a full spinning cut:
-  // the forward cone is still shoved, while flank and rear xenos take teeth.
+  // The chainsword power-up turns that dash into a full 360° spinning cut
+  // all along the charge path, shoving forward threats while cutting around him.
   dashSpinRange: 70,
+  dashSpinRippleEvery: 0.032,
   dashWallTime: 0.45,   // how long a shove can still pin a light xeno to a wall
   dashWallSpeed: 220,   // below this it is a nudge, not a killing impact
   dashBoostWindow: 0.30, // after a roll, the next strike lands at double power
@@ -79,7 +80,7 @@ const PLAYER = {
   meltaRange: 340,
   meltaHalfWidth: 44,
   meltaDamage: 30,
-  // The tyrant's carapace eats most of the lance: five blasts to put it down.
+  // The tyrant's carapace eats most of the lance: eight blasts to put it down.
   meltaBossMult: 0.4,
   meltaNestDamage: 18,
   meltaPierce: 2,        // tiles of bulkhead the lance burns through
@@ -155,6 +156,7 @@ class Player {
     this.stepPhase = 0;
     this.trail = [];
     this.trailTimer = 0;
+    this.spinRippleTimer = 0;
     this.kills = 0;
   }
 
@@ -228,6 +230,7 @@ class Player {
       // the 0.15 s dash ends.
       this.dashBoost = PLAYER.dashTime + PLAYER.dashBoostWindow;
       this.dashHits.clear();
+      this.spinRippleTimer = PLAYER.dashSpinRippleEvery;
       this.invuln = Math.max(this.invuln, PLAYER.dashIframes);
       SND.dash();
       g.noise(this.x, this.y, 190, this);
@@ -247,7 +250,7 @@ class Player {
       this.trailTimer -= dt;
       if (this.trailTimer <= 0) {
         this.trailTimer = 0.017;
-        g.pushTrail(this.x, this.y, this.aim, this.weapon);
+        g.pushTrail(this.x, this.y, this.aim, this.weapon, this.dashSpin && this.weapon === 'sword');
       }
     } else {
       const len = Math.hypot(input.moveX, input.moveY);
@@ -272,6 +275,13 @@ class Player {
       this.chargeClash(g);
       // The roll is a weapon only while the chainsword is in hand.
       this.dashStrike(g);
+      if (this.dashSpin && this.weapon === 'sword') {
+        this.spinRippleTimer -= dt;
+        if (this.spinRippleTimer <= 0 || this.dash <= 0) {
+          this.spinRippleTimer = PLAYER.dashSpinRippleEvery;
+          this.emitSpinRipple(g, false);
+        }
+      }
     }
 
     /* scary-heavy footfalls that ramp with speed */
@@ -724,12 +734,75 @@ class Player {
   }
 
   /**
-   * A chainsword dash is a weapon, not just a dodge. Xenos caught in the
-   * forward cone are hurled clear; anything flanking the dash line takes a
-   * light cut from the teeth. Each target is struck once per dash.
+   * Emit expanding golden + cyan shock ripples showing the spinning charge AOE.
+   */
+  emitSpinRipple(g, opening) {
+    if (opening) {
+      g.ring(this.x, this.y, '#ffe6b0', PLAYER.dashSpinRange * 0.78, 0.30, 3.8);
+      g.ring(this.x, this.y, '#8fe6ff', PLAYER.dashSpinRange * 0.52, 0.22, 2.2);
+      return;
+    }
+    g.ring(this.x, this.y, '#ffe6b0', PLAYER.dashSpinRange * 0.72, 0.26, 2.8);
+    g.ring(this.x, this.y, '#8fe6ff', PLAYER.dashSpinRange * 0.44, 0.20, 1.6);
+    g.spark(this.x, this.y, 2, '#ffe6b0');
+  }
+
+  /**
+   * Full 360-degree spinning chainsword sweep along the charge path. Every xeno
+   * within dashSpinRange (with LOS) takes chainsword damage once per dash, and
+   * threats in the forward cone are shoved back as well.
+   */
+  dashSpinSweep(g, opening) {
+    const R = PLAYER.dashSpinRange;
+    const dx = Math.cos(this.dashDir), dy = Math.sin(this.dashDir);
+    let any = false, shoved = false;
+
+    for (let i = 0; i < g.xenos.length; i++) {
+      const x = g.xenos[i];
+      if (x.dead || this.dashHits.has(x)) continue;
+      const rx = x.x - this.x, ry = x.y - this.y;
+      const d = Math.hypot(rx, ry);
+      if (d > R + x.r) continue;
+      if (!Physics.los(g, this.x, this.y, x.x, x.y)) continue;
+
+      const nx = d > 0.01 ? rx / d : dx;
+      const ny = d > 0.01 ? ry / d : dy;
+      const along = rx * dx + ry * dy;
+      const side = Math.abs(rx * -dy + ry * dx);
+      const ahead = along > 0 && side <= along * PLAYER.dashCone + x.r;
+
+      this.dashHits.add(x);
+      x.hit(PLAYER.swordDamage, nx * 240, ny * 240, g, 'sword');
+      if (!x.dead && ahead) {
+        const push = PLAYER.dashShove * (x.def.mass > 3 ? 0.22 : 1);
+        x.vx += dx * push;
+        x.vy += dy * push;
+        x.stagger = Math.max(x.stagger, PLAYER.shoveStun);
+        x.dashWall = PLAYER.dashWallTime;
+        x.hurtFlash = 1;
+        shoved = true;
+      }
+      any = true;
+    }
+
+    if (any) {
+      g.shake(opening ? 5 : 3.5);
+      g.spark(this.x, this.y, opening ? 14 : 6, '#ffe6b0');
+      if (shoved) SND.shove();
+    }
+  }
+
+  /**
+   * A chainsword dash is a weapon, not just a dodge. Without the spinning
+   * upgrade, xenos ahead are shoved clear and flankers take a light cut. With
+   * the spinning upgrade, every step of the charge sweeps full 360° AOE teeth.
    */
   dashStrike(g) {
     if (this.weapon !== 'sword') return;
+    if (this.dashSpin) {
+      this.dashSpinSweep(g, false);
+      return;
+    }
     const dx = Math.cos(this.dashDir), dy = Math.sin(this.dashDir);
     let shoved = false, cut = false;
 
@@ -777,13 +850,16 @@ class Player {
    * xeno within arm's reach is thrown away from the marine and left stunned
    * for the same beat as a shove — front, flank and back alike.
    *
-   * Once the chainsword pickup is claimed, the opening beat becomes a full
-   * spinning cut. The forward cone is still shoved clear, exactly as before,
-   * while anything at the flank or rear takes the teeth.
+   * Once the chainsword pickup is claimed, the dash becomes a full spinning cut
+   * along the entire charge path, starting with this departure burst.
    */
   dashBurst(g) {
-    const spin = this.dashSpin && this.weapon === 'sword';
-    const R = spin ? PLAYER.dashSpinRange : PLAYER.dashBurstRange;
+    if (this.dashSpin && this.weapon === 'sword') {
+      this.dashSpinSweep(g, true);
+      this.emitSpinRipple(g, true);
+      return;
+    }
+    const R = PLAYER.dashBurstRange;
     const dx = Math.cos(this.dashDir), dy = Math.sin(this.dashDir);
     let any = false, shoved = false;
 
@@ -796,53 +872,24 @@ class Player {
 
       const nx = d > 0.01 ? rx / d : dx;
       const ny = d > 0.01 ? ry / d : dy;
-
-      if (spin) {
-        const along = rx * dx + ry * dy;
-        const side = Math.abs(rx * -dy + ry * dx);
-        const ahead = along > 0 && side <= along * PLAYER.dashCone + x.r;
-        this.dashHits.add(x);        // one spin hit per xeno, per dash
-
-        if (ahead) {
-          // Front: keep the existing shoulder-first shove. No tooth damage.
-          const push = PLAYER.dashShove * (x.def.mass > 3 ? 0.22 : 1);
-          x.vx += dx * push;
-          x.vy += dy * push;
-          x.stagger = Math.max(x.stagger, PLAYER.shoveStun);
-          x.dashWall = PLAYER.dashWallTime;
-          x.hurtFlash = 1;
-          if (x.state === 'idle') x.alert(g, this.x, this.y, true);
-          shoved = true;
-        } else {
-          // Flank and rear: the spinning teeth bite.
-          x.hit(PLAYER.swordDamage, nx * 240, ny * 240, g, 'sword');
-        }
-        any = true;
-      } else {
-        const push = PLAYER.dashBurstForce * (x.def.mass > 3 ? 0.3 : 1);
-        x.vx += nx * push;
-        x.vy += ny * push;
-        x.stagger = Math.max(x.stagger, PLAYER.shoveStun);
-        x.dashWall = PLAYER.dashWallTime;
-        x.hurtFlash = 1;
-        if (x.state === 'idle') x.alert(g, this.x, this.y, true);
-        this.dashHits.add(x);        // one shove per xeno, per dash
-        shoved = true;
-        any = true;
-      }
+      const push = PLAYER.dashBurstForce * (x.def.mass > 3 ? 0.3 : 1);
+      x.vx += nx * push;
+      x.vy += ny * push;
+      x.stagger = Math.max(x.stagger, PLAYER.shoveStun);
+      x.dashWall = PLAYER.dashWallTime;
+      x.hurtFlash = 1;
+      if (x.state === 'idle') x.alert(g, this.x, this.y, true);
+      this.dashHits.add(x);        // one shove per xeno, per dash
+      shoved = true;
+      any = true;
     }
 
     if (any) {
-      g.shake(spin ? 5 : 4);
-      g.spark(this.x, this.y, spin ? 16 : 10, '#ffe6b0');
+      g.shake(4);
+      g.spark(this.x, this.y, 10, '#ffe6b0');
       if (shoved) SND.shove();
     }
-    if (spin) {
-      g.ring(this.x, this.y, '#ffe6b0', PLAYER.dashSpinRange, 0.3, 4);
-      g.ring(this.x, this.y, '#ffd9a0', PLAYER.dashSpinRange * 0.55, 0.2, 2);
-    } else {
-      g.ring(this.x, this.y, '#ffd9a0', 40, 0.24, 3);
-    }
+    g.ring(this.x, this.y, '#ffd9a0', 40, 0.24, 3);
   }
 
   /** Powered shove — the answer to being surrounded. */

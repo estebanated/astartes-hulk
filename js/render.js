@@ -240,8 +240,8 @@ class FX {
     f.size = size || 14; f.dur = 0.9; f.t = 0;
   }
 
-  pushTrail(x, y, angle, weapon) {
-    this.trails.push({ x, y, angle, weapon, t: 0 });
+  pushTrail(x, y, angle, weapon, spin) {
+    this.trails.push({ x, y, angle, weapon, spin: !!spin, t: 0 });
     if (this.trails.length > 26) this.trails.shift();
   }
 
@@ -2051,10 +2051,27 @@ class Renderer {
     const p = g.player;
     if (p.gibbed) return;
 
-    // dash after-images
+    // dash after-images + spinning charge AOE ripple wakes
     for (let i = 0; i < fx.trails.length; i++) {
       const t = fx.trails[i];
       const k = 1 - t.t / 0.28;
+      if (t.spin) {
+        ctx.save();
+        ctx.globalCompositeOperation = 'lighter';
+        ctx.globalAlpha = k * 0.28;
+        ctx.strokeStyle = '#ffe6b0';
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        ctx.arc(t.x, t.y, PLAYER.dashSpinRange * (0.55 + (1 - k) * 0.45), 0, TAU);
+        ctx.stroke();
+        ctx.globalAlpha = k * 0.20;
+        ctx.strokeStyle = '#8fe6ff';
+        ctx.lineWidth = 1.4;
+        ctx.beginPath();
+        ctx.arc(t.x, t.y, PLAYER.dashSpinRange * (0.35 + (1 - k) * 0.35), 0, TAU);
+        ctx.stroke();
+        ctx.restore();
+      }
       ctx.globalAlpha = k * 0.35;
       ctx.save();
       ctx.translate(t.x, t.y);

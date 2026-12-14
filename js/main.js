@@ -727,7 +727,7 @@ class Game {
   explosion(x, y, r, dur) { this.fx.explosion(x, y, r, dur); }
   light(x, y, r, color, dur, tex) { this.fx.light(x, y, r, color, dur, tex); }
   shell(x, y, a) { this.fx.shell(x, y, a); }
-  pushTrail(x, y, a, w) { this.fx.pushTrail(x, y, a, w); }
+  pushTrail(x, y, a, w, spin) { this.fx.pushTrail(x, y, a, w, spin); }
   beam(x, y, a, len, color, dur, w) { this.fx.beam(x, y, a, len, color, dur, w); }
   shake(v) { this.fx.addShake(v); }
   flash(c, d) { this.fx.addFlash(c, d); }

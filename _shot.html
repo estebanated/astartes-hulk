@@ -209,6 +209,16 @@
         for (let i = 0; i < 10; i++) g.fx.update(1 / 60, g);
       }
     }
+    if (q.spindash) {
+      const ptx0 = (g.player.x / TILE) | 0, pty0 = (g.player.y / TILE) | 0;
+      for (let dy = -4; dy <= 4; dy++) for (let dx = -1; dx <= 7; dx++) g.setTile(ptx0 + dx, pty0 + dy, T_FLOOR);
+      g.player.x = ptx0 * TILE + 16; g.player.y = pty0 * TILE + 16;
+      g.player.weapon = 'sword'; g.player.owned.sword = true; g.player.dashSpin = true; g.player.aim = 0;
+      g.keys = { right: true }; g.pressed = { dash: true };
+      for (let f = 0; f < 9; f++) { g.step(1 / 60); g.pressed = Object.create(null); }
+      g.keys = Object.create(null);
+      g.renderer.camX = g.player.x - 40; g.renderer.camY = g.player.y;
+    }
     if (q.marinegib) {
       // park him mid-deck so the burst is not under the HUD
       const mx = (g.w >> 1) * TILE + 16, my = (g.h >> 1) * TILE + 16;

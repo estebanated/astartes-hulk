@@ -1178,7 +1178,7 @@
     };
   }
 
-  /** The chainsword pickup upgrades the dash burst to a radial cut. */
+  /** The chainsword pickup upgrades the dash to a 360° spinning cut along the whole charge. */
   function dashSpinTest() {
     const g = solo(0);
     const p = g.player;
@@ -1187,19 +1187,76 @@
     p.dashHits = new Set();
     p.dashSpin = true;
 
-    const front = g.spawnXeno('gaunt', p.x + 30, p.y, false);
+    // 1 · Departure beat: cuts 360° including ahead, and still shoves the front cone.
+    const front = g.spawnXeno('warrior', p.x + 30, p.y, false);
     const side = g.spawnXeno('warrior', p.x, p.y + 34, false);
     const behind = g.spawnXeno('gaunt', p.x - 30, p.y, false);
     [front, side, behind].forEach((x) => { if (x) x.birth = 0; });
 
     p.dashBurst(g);
 
-    return {
+    const dep = {
       frontPushed: !!front && front.vx > 300,
-      frontUnhurt: !!front && front.hp === front.def.hp && !front.dead,
+      frontCut: !!front && front.hp === front.def.hp - PLAYER.swordDamage && !front.dead,
       sideCut: !!side && side.hp === side.def.hp - PLAYER.swordDamage && !side.dead,
       behindKilled: !!behind && behind.dead,
       marked: !!front && p.dashHits.has(front) && !!side && p.dashHits.has(side),
+    };
+
+    // 2 · Full charge along open deck: cuts enemies along the corridor, emits
+    // expanding trail ripples, and never hits the same target twice per dash.
+    const g2 = solo(0);
+    const p2 = g2.player;
+    p2.weapon = 'sword';
+    p2.owned.sword = true;
+    p2.dashSpin = true;
+    p2.aim = 0;
+    p2.invuln = 99;
+    const ptx = (p2.x / TILE) | 0, pty = (p2.y / TILE) | 0;
+    for (let dy = -5; dy <= 5; dy++) {
+      for (let dx = -1; dx <= 8; dx++) g2.setTile(ptx + dx, pty + dy, T_FLOOR);
+    }
+    p2.x = ptx * TILE + 16; p2.y = pty * TILE + 16;
+    const startX = p2.x;
+
+    const midFlank = g2.spawnXeno('gaunt', startX + 80, p2.y + 52, false);
+    const endAhead = g2.spawnXeno('gaunt', startX + 150, p2.y, false);
+    const heavy = g2.spawnXeno('carnifex', startX + 110, p2.y - 35, false);
+    const far = g2.spawnXeno('gaunt', startX + 80, p2.y + 150, false);
+    [midFlank, endAhead, heavy, far].forEach((x) => {
+      if (x) { x.birth = 0; x.state = 'idle'; x.stagger = 999; }
+    });
+
+    for (let i = 0; i < g2.fx.rings.length; i++) g2.fx.rings[i].dur = 0;
+    g2.fx.trails.length = 0;
+
+    const real = g2.renderer.frame; g2.renderer.frame = function () {};
+    if (typeof PAD !== 'undefined') PAD.setMode('kb', true);
+    g2.keys = { right: true };
+    g2.pressed = { dash: true };
+    for (let f = 0; f < 12; f++) {
+      g2.step(1 / 60);
+      g2.pressed = Object.create(null);
+    }
+    g2.keys = Object.create(null);
+    g2.renderer.frame = real;
+
+    const activeRings = g2.fx.rings.filter((r) => r.dur > 0 && r.r >= PLAYER.dashSpinRange * 0.4);
+    const ringXs = activeRings.map((r) => r.x);
+    const distinctX = new Set(ringXs.map((rx) => Math.round(rx / 10))).size;
+    const rippleSpan = ringXs.length ? Math.round(Math.max(...ringXs) - Math.min(...ringXs)) : 0;
+    const spinTrails = g2.fx.trails.filter((t) => t.spin).length;
+
+    return {
+      ...dep,
+      midFlankKilled: !!midFlank && midFlank.dead,
+      endAheadKilled: !!endAhead && endAhead.dead,
+      heavyOnce: !!heavy && !heavy.dead && heavy.hp === heavy.maxHp - PLAYER.swordDamage,
+      farSafe: !!far && !far.dead && far.hp === far.maxHp,
+      trailRipples: activeRings.length,
+      distinctX,
+      rippleSpan,
+      spinTrails,
     };
   }
 
@@ -3213,7 +3270,8 @@
         log.push({ pierce });
 
         const boss = bossTest();
-        check('boss', !!boss.info && boss.gatedWhileAlive && boss.clearedAfterBoss);
+        check('boss', !!boss.info && boss.info.hp === 90 && XENO_TYPES.carnifex.hp === 25 &&
+          boss.gatedWhileAlive && boss.clearedAfterBoss);
         log.push({ boss });
 
         const boltSplash = boltSplashTest();
@@ -3334,8 +3392,11 @@
         log.push({ dashBurst });
 
         const dashSpin = dashSpinTest();
-        check('dashSpin', dashSpin.frontPushed && dashSpin.frontUnhurt && dashSpin.sideCut &&
-          dashSpin.behindKilled && dashSpin.marked);
+        check('dashSpin', dashSpin.frontPushed && dashSpin.frontCut && dashSpin.sideCut &&
+          dashSpin.behindKilled && dashSpin.marked && dashSpin.midFlankKilled &&
+          dashSpin.endAheadKilled && dashSpin.heavyOnce && dashSpin.farSafe &&
+          dashSpin.trailRipples >= 4 && dashSpin.distinctX >= 3 && dashSpin.rippleSpan > 60 &&
+          dashSpin.spinTrails >= 4);
         log.push({ dashSpin });
 
         const pickupSpin = pickupSpinTest();

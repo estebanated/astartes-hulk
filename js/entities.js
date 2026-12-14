@@ -553,7 +553,7 @@ const XENO_TYPES = {
     body: '#8f5f2f', carapace: '#5c3a1b', claw: '#ffe6c0', eye: '#ffc46b',
   },
   carnifex: {
-    name: 'CARNIFEX', hp: 20, speed: 78, r: 24, mass: 6, gib: true,
+    name: 'CARNIFEX', hp: 25, speed: 78, r: 24, mass: 6, gib: true,
     sight: 560, fov: 1.45, score: 1500,
     body: '#3f2f5f', carapace: '#241b3a', claw: '#f0e0ff', eye: '#ff4d4d',
   },
@@ -561,7 +561,7 @@ const XENO_TYPES = {
      a meltagun blast and change, spits spines, leaps the chamber to run you
      down, and bellows fresh broods out of its own hide. */
   tyrant: {
-    name: 'HIVE TYRANT', hp: 60, speed: 74, r: 30, mass: 9, boss: true, gib: true,
+    name: 'HIVE TYRANT', hp: 90, speed: 74, r: 30, mass: 9, boss: true, gib: true,
     sight: 640, fov: 1.5, score: 4000,
     ranged: { cd: 1.5, speed: 410, range: 540, keep: 250 },
     pounce: { cd: [4.5, 8], wind: 0.55, speed: 940, min: 170, max: 640, shock: 92 },
