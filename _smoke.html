@@ -2789,6 +2789,37 @@
           xenoDraws++;
         }
       }
+      if (type === 'carnifex' || type === 'tyrant') {
+        const sc = U.makeCanvas(box, box);
+        const sctx = sc.getContext('2d');
+        const snapPose = (vx, walkPhase) => {
+          x.facing = 0; x.vx = vx; x.vy = 0; x.walkPhase = walkPhase;
+          x.attackAnim = 0; x.hurtFlash = 0;
+          sctx.setTransform(1, 0, 0, 1, 0, 0);
+          sctx.clearRect(0, 0, box, box);
+          sctx.translate((box >> 1) - x.x, (box >> 1) - x.y);
+          g.renderer.drawXeno(sctx, g, x);
+          return sctx.getImageData(0, 0, box, box).data;
+        };
+        const diffFrac = (a, b) => {
+          let opaque = 0, diff = 0;
+          for (let p4 = 0; p4 < a.length; p4 += 4) {
+            const oa = a[p4 + 3] > 200, ob = b[p4 + 3] > 200;
+            if (oa || ob) opaque++;
+            if (oa !== ob || (oa && (Math.abs(a[p4] - b[p4]) + Math.abs(a[p4 + 1] - b[p4 + 1]) + Math.abs(a[p4 + 2] - b[p4 + 2])) > 30)) {
+              diff++;
+            }
+          }
+          return opaque ? diff / opaque : 0;
+        };
+        const f0 = snapPose(0, 0);
+        const f1 = snapPose(80, 0.05);
+        const f2 = snapPose(80, 0.55);
+        const d01 = diffFrac(f0, f1), d02 = diffFrac(f0, f2), d12 = diffFrac(f1, f2);
+        check('sprite.' + type + '.walkMotion01', d01 > 0.25, d01.toFixed(3));
+        check('sprite.' + type + '.walkMotion02', d02 > 0.25, d02.toFixed(3));
+        check('sprite.' + type + '.walkMotion12', d12 > 0.25, d12.toFixed(3));
+      }
     }
 
     let corpseDraws = 0;

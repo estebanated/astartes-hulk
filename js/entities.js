@@ -900,7 +900,11 @@ class Xeno {
     if (this.pounceCd > 0) this.pounceCd -= dt;
     this.stepPhase += dt * (2 + Math.hypot(this.vx, this.vy) * 0.02);
     const moveSp = Math.hypot(this.vx, this.vy);
-    if (moveSp > 10) this.walkPhase = (this.walkPhase + dt * (moveSp / 150) * 3.4) % 1;
+    if (moveSp > 10) {
+      const heavy = this.def.mass > 3;
+      const effSp = heavy ? Math.max(moveSp, 42) : moveSp;
+      this.walkPhase = (this.walkPhase + dt * (effSp / (heavy ? 112 : 150)) * 3.4) % 1;
+    }
     if (this.attackAnim > 0) this.attackAnim = Math.max(0, this.attackAnim - dt);
     if (this.attackCd > 0) this.attackCd = Math.max(0, this.attackCd - dt);
 

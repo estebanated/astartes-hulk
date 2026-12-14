@@ -40,6 +40,7 @@ ENEMY_SPECS = [
 ]
 
 ENEMY_CORPSE_SOURCE = "enemy_corpses_sheet.jpg"
+BOSS_WALK_SOURCE = "enemy_boss_walk_sheet.jpg"
 MARINE_DEAD_SOURCE = "marine_style_b_dead_sheet.jpg"
 MARINE_INB_MELEE_DEAD = "marine_inbetweens_melee_dead.jpg"
 MARINE_INB_FIREARMS = "marine_inbetweens_firearms.jpg"
@@ -579,7 +580,36 @@ def _build_8dir_sheet(east_cols, cell_size):
     return encode_png(sheet_w, sheet_h, sheet), sheet, sheet_w, sheet_h
 
 
-def compile_enemy_3x2(src_path, cell_size, idle_target_px, etype=None):
+def _grid_boxes_2x2(w, h, fg):
+    """Split a 2x2 sheet into [TL, TR, BL, BR] bounding regions via projection valleys."""
+    row_counts = [sum(fg[y * w:(y + 1) * w]) for y in range(h)]
+    split_y = split_projection_valley(row_counts, int(h * 0.35), int(h * 0.65))
+    boxes = []
+    for ry0, ry1 in ((0, split_y), (split_y, h)):
+        col_counts = [0] * w
+        for y in range(ry0, ry1):
+            base = y * w
+            for x in range(w):
+                if fg[base + x]:
+                    col_counts[x] += 1
+        split_x = split_projection_valley(col_counts, int(w * 0.35), int(w * 0.65))
+        boxes.extend([(0, split_x, ry0, ry1), (split_x, w, ry0, ry1)])
+    return boxes
+
+
+def _fg_area(w, fg, info):
+    """Count segmented foreground pixels inside an extracted bounding box."""
+    fx0, fx1, fy0, fy1 = info[0], info[1], info[2], info[3]
+    total = 0
+    for y in range(fy0, fy1 + 1):
+        row = y * w
+        for x in range(fx0, fx1 + 1):
+            if fg[row + x]:
+                total += 1
+    return total
+
+
+def compile_enemy_3x2(src_path, cell_size, idle_target_px, etype=None, walk_override=None):
     """Compile a 3x2 East-facing enemy animation sheet into an 8-dir x 6-col sheet."""
     w, h, raw = decode_rgb(src_path)
     global BG_TOL
@@ -604,6 +634,35 @@ def compile_enemy_3x2(src_path, cell_size, idle_target_px, etype=None):
         _downsample_box_to_cell(w, h, raw, fg, fi, cell_size, scale, etype or src_path, ci)
         for ci, fi in enumerate(frame_infos)
     ]
+
+    if walk_override:
+        bw, bh, braw, bfg, walk_infos = walk_override
+        orig_area = _fg_area(w, fg, frame_infos[0])
+        target_area = orig_area * (scale ** 2)
+        for idx_walk, fi in enumerate(walk_infos):
+            fx0, fx1, fy0, fy1, wbw, wbh, _, _ = fi
+            w_area = _fg_area(bw, bfg, fi)
+            w_scale = min(math.sqrt(target_area / max(1, w_area)), max_allowed / max(wbw, wbh))
+            # Median-heavy anchor keeps torso steady even when claws/tails extend outward.
+            xs, ys = [], []
+            for y in range(fy0, fy1 + 1):
+                row = y * bw
+                for x in range(fx0, fx1 + 1):
+                    if bfg[row + x]:
+                        xs.append(x)
+                        ys.append(y)
+            xs.sort()
+            ys.sort()
+            med_x = xs[len(xs) // 2]
+            med_y = ys[len(ys) // 2]
+            anc_x = 0.75 * med_x + 0.25 * ((fx0 + fx1) / 2.0)
+            anc_y = 0.75 * med_y + 0.25 * ((fy0 + fy1) / 2.0)
+            anchored = (fx0, fx1, fy0, fy1, wbw, wbh, anc_x, anc_y)
+            east_cols[1 + idx_walk] = _downsample_box_to_cell(
+                bw, bh, braw, bfg, anchored, cell_size, w_scale,
+                f"{etype or src_path}_walk", 1 + idx_walk,
+            )
+
     return _build_8dir_sheet(east_cols, cell_size)
 
 
@@ -1240,12 +1299,30 @@ def build():
         assets.append((vkey, vcell, vcols, vb64, vframes))
         variant_outputs.append((vkey, out_stem, vcell, vpng, vsheet, vsw, vsh))
 
+    boss_walk_overrides = {}
+    bw_path = os.path.join(ROOT, "tools", "sprite-sources", BOSS_WALK_SOURCE)
+    if os.path.exists(bw_path):
+        bww, bwh, bwraw = decode_rgb(bw_path)
+        prev_tol = BG_TOL
+        BG_TOL = 28
+        try:
+            bwfg = border_flood_mask(bww, bwh, bwraw)
+        finally:
+            BG_TOL = prev_tol
+        bw_boxes = _grid_boxes_2x2(bww, bwh, bwfg)
+        bw_infos = [_extract_box_info(bww, bwh, bwfg, b, "boss_walk") for b in bw_boxes]
+        boss_walk_overrides["carnifex"] = (bww, bwh, bwraw, bwfg, (bw_infos[0], bw_infos[1]))
+        boss_walk_overrides["tyrant"] = (bww, bwh, bwraw, bwfg, (bw_infos[2], bw_infos[3]))
+
     enemy_outputs = []
     for etype, fname, cell_size, target_px in ENEMY_SPECS:
         spath = os.path.join(ROOT, "tools", "sprite-sources", fname)
         if not os.path.exists(spath):
             continue
-        epng, esheet, esw, esh = compile_enemy_3x2(spath, cell_size, target_px, etype=etype)
+        epng, esheet, esw, esh = compile_enemy_3x2(
+            spath, cell_size, target_px, etype=etype,
+            walk_override=boss_walk_overrides.get(etype),
+        )
         eb64 = base64.b64encode(epng).decode("ascii")
         key = "xeno_" + etype
         assets.append((key, cell_size, 6, eb64,
