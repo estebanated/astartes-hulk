@@ -1003,7 +1003,7 @@ button.btn.ghost:hover {
   height: 28px;
   display: block;
 }
-.callout.show .callout-badge svg {
+.callout.show .callout-badge--spin svg {
   animation: calloutSpin 6s linear infinite;
 }
 .callout-weapon {
@@ -1131,6 +1131,32 @@ button.btn.ghost:hover {
 }
 .callout--melta .callout-bar-fill {
   background: linear-gradient(90deg, #4ad2ff, #dff8ff);
+}
+.callout--flak {
+  filter: drop-shadow(0 12px 28px rgba(0, 0, 0, 0.85)) drop-shadow(0 0 24px rgba(121, 216, 255, 0.48));
+}
+.callout--flak .callout-plate {
+  background: linear-gradient(135deg, #d2f4ff 0%, #79d8ff 42%, #3caae8 75%, #b8ecff 100%);
+}
+.callout--flak .callout-inner {
+  background: linear-gradient(180deg, rgba(12, 27, 42, 0.96) 0%, rgba(6, 12, 20, 0.97) 100%);
+}
+.callout--flak .callout-badge {
+  background: radial-gradient(circle, rgba(121, 216, 255, 0.34) 0%, rgba(121, 216, 255, 0.1) 65%, transparent 100%);
+  border-color: rgba(162, 232, 255, 0.72);
+  color: #a8ebff;
+  box-shadow: inset 0 0 14px rgba(121, 216, 255, 0.38), 0 0 12px rgba(121, 216, 255, 0.25);
+}
+.callout--flak .callout-kicker {
+  color: #8fe2ff;
+  text-shadow: 0 0 10px rgba(121, 216, 255, 0.55);
+}
+.callout--flak .callout-title {
+  color: #e8f9ff;
+  text-shadow: 0 1px 12px rgba(121, 216, 255, 0.5);
+}
+.callout--flak .callout-bar-fill {
+  background: linear-gradient(90deg, #56c8ff, #d4f4ff);
 }
 @keyframes calloutDrain {
   from { transform: scaleX(1); }

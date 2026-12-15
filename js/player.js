@@ -1039,7 +1039,18 @@ class Player {
       case 'flak':
         this.armor = Math.min(PLAYER.maxArmor, this.armor + 1);
         this.cleanBlood();
-        g.toast('FLAK PLATE  ·  ARMOUR ' + (Math.round(this.armor * 10) / 10) + '/' + PLAYER.maxArmor);
+        if (typeof g.callout === 'function') {
+          g.callout({
+            tone: 'flak',
+            icon: 'flak',
+            kicker: 'ARMOUR REINFORCED',
+            title: 'FLAK PLATE RESTORED',
+            detail: 'ARMOUR ' + (Math.round(this.armor * 10) / 10) + '/' + PLAYER.maxArmor,
+            duration: 2400,
+          });
+        } else {
+          g.toast('FLAK PLATE  ·  ARMOUR ' + (Math.round(this.armor * 10) / 10) + '/' + PLAYER.maxArmor);
+        }
         break;
     }
   }

@@ -1457,6 +1457,57 @@
     }
   }
 
+  /** Flak armour pickup raises the glowing light-blue overlay with shorter duration. */
+  async function pickupFlakTest() {
+    const g = solo(0);
+    const p = g.player;
+    try {
+      p.armor = 2;
+      UI.hideCallout();
+      p.collect(new Pickup('flak', p.x, p.y), g);
+
+      const el = document.getElementById('callout');
+      const shown = !!(el && el.classList.contains('show') && el.classList.contains('callout--flak'));
+      const hasStaticBadge = !!(el && el.querySelector('.callout-badge--static svg'));
+      const noImg = !(el && el.querySelector('img.callout-weapon-img'));
+      const txt = el ? el.textContent : '';
+      const hasCopy = /FLAK PLATE/i.test(txt) && /ARMOUR 3\/3/i.test(txt);
+      const ms = el ? el.style.getPropertyValue('--callout-ms') : '';
+      const shorterDur = parseInt(ms, 10) > 0 && parseInt(ms, 10) < 4600;
+
+      await new Promise((r) => setTimeout(r, 300));
+      const rect = el ? el.getBoundingClientRect() : null;
+      const gameRect = document.getElementById('game').getBoundingClientRect();
+      const midY = gameRect.top + gameRect.height * 0.5;
+      const centerHalf = gameRect.height * (100 / 720);
+      const avoidsCenter = !!(rect && (rect.top > midY + centerHalf || rect.bottom < midY - centerHalf));
+      const aboveHud = !!(rect && rect.bottom <= gameRect.bottom - gameRect.height * (68 / 720));
+
+      UI.showCallout({ tone: 'flak', icon: 'flak', title: 'TEST', detail: 'ARMOUR 3/3', duration: 60 });
+      await new Promise((r) => setTimeout(r, 150));
+      const autoDismissed = !!(el && !el.classList.contains('show'));
+
+      p.collect(new Pickup('flak', p.x, p.y), g);
+      g.startLevel(0);
+      const clearedOnRestart = !!(el && !el.classList.contains('show'));
+
+      return {
+        armour: p.armor,
+        shown,
+        hasStaticBadge,
+        noImg,
+        hasCopy,
+        shorterDur,
+        avoidsCenter,
+        aboveHud,
+        autoDismissed,
+        clearedOnRestart,
+      };
+    } finally {
+      UI.hideCallout();
+    }
+  }
+
   /** Kills in reach stain the armour through four stages; flak scrubs it. */
   function bloodTest() {
     const g = solo(0);
@@ -3665,6 +3716,13 @@
           pickupMelta.avoidsCenter && pickupMelta.aboveHud &&
           pickupMelta.refillNoCallout && pickupMelta.autoDismissed && pickupMelta.clearedOnRestart);
         log.push({ pickupMelta });
+
+        const pickupFlak = await pickupFlakTest();
+        check('pickupFlak', pickupFlak.armour === 3 && pickupFlak.shown &&
+          pickupFlak.hasStaticBadge && pickupFlak.noImg && pickupFlak.hasCopy &&
+          pickupFlak.shorterDur && pickupFlak.avoidsCenter && pickupFlak.aboveHud &&
+          pickupFlak.autoDismissed && pickupFlak.clearedOnRestart);
+        log.push({ pickupFlak });
 
         const blood = bloodTest();
         check('blood', blood.farPoints === 0 && blood.stageCount === 3 && blood.drenched &&

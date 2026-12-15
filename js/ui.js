@@ -313,9 +313,19 @@ const UI = {
       img.alt = '';
       img.draggable = false;
       lead.appendChild(img);
+    } else if (o.icon === 'flak') {
+      lead = document.createElement('div');
+      lead.className = 'callout-badge callout-badge--static';
+      lead.setAttribute('aria-hidden', 'true');
+      lead.innerHTML =
+        '<svg viewBox="0 0 36 36" fill="none">' +
+          '<path d="M9 6 H27 V20 L18 30 L9 20 Z" fill="rgba(121, 216, 255, 0.26)" stroke="#79d8ff" stroke-width="2" stroke-linejoin="round"/>' +
+          '<path d="M9 13 H27 M9 19 H27" stroke="#d8f6ff" stroke-width="1.6"/>' +
+          '<path d="M18 9 V26" stroke="#d8f6ff" stroke-width="1.3" stroke-opacity="0.7"/>' +
+        '</svg>';
     } else {
       lead = document.createElement('div');
-      lead.className = 'callout-badge';
+      lead.className = 'callout-badge callout-badge--spin';
       lead.setAttribute('aria-hidden', 'true');
       lead.innerHTML =
         '<svg viewBox="0 0 36 36" fill="none">' +
@@ -343,41 +353,43 @@ const UI = {
     title.textContent = o.title || '';
     copy.appendChild(title);
 
-    const msg = document.createElement('div');
-    msg.className = 'callout-msg';
-    if (Array.isArray(o.parts)) {
-      for (let i = 0; i < o.parts.length; i++) {
-        const part = o.parts[i];
-        if (part && typeof part === 'object' && part.key != null) {
-          const kbd = document.createElement('kbd');
-          kbd.className = 'callout-key';
-          kbd.textContent = part.key;
-          msg.appendChild(kbd);
-        } else if (part != null) {
-          const span = document.createElement('span');
-          span.textContent = String(part);
-          msg.appendChild(span);
+    if (Array.isArray(o.parts) || o.key || o.detail) {
+      const msg = document.createElement('div');
+      msg.className = 'callout-msg';
+      if (Array.isArray(o.parts)) {
+        for (let i = 0; i < o.parts.length; i++) {
+          const part = o.parts[i];
+          if (part && typeof part === 'object' && part.key != null) {
+            const kbd = document.createElement('kbd');
+            kbd.className = 'callout-key';
+            kbd.textContent = part.key;
+            msg.appendChild(kbd);
+          } else if (part != null) {
+            const span = document.createElement('span');
+            span.textContent = String(part);
+            msg.appendChild(span);
+          }
         }
+      } else if (o.key) {
+        const pre = document.createElement('span');
+        pre.textContent = 'PRESS';
+        const kbd = document.createElement('kbd');
+        kbd.className = 'callout-key';
+        kbd.textContent = o.key;
+        const detail = document.createElement('span');
+        detail.className = 'callout-detail';
+        detail.textContent = o.detail || '';
+        msg.appendChild(pre);
+        msg.appendChild(kbd);
+        msg.appendChild(detail);
+      } else {
+        const detail = document.createElement('span');
+        detail.className = 'callout-detail';
+        detail.textContent = o.detail || '';
+        msg.appendChild(detail);
       }
-    } else if (o.key) {
-      const pre = document.createElement('span');
-      pre.textContent = 'PRESS';
-      const kbd = document.createElement('kbd');
-      kbd.className = 'callout-key';
-      kbd.textContent = o.key;
-      const detail = document.createElement('span');
-      detail.className = 'callout-detail';
-      detail.textContent = o.detail || '';
-      msg.appendChild(pre);
-      msg.appendChild(kbd);
-      msg.appendChild(detail);
-    } else {
-      const detail = document.createElement('span');
-      detail.className = 'callout-detail';
-      detail.textContent = o.detail || '';
-      msg.appendChild(detail);
+      copy.appendChild(msg);
     }
-    copy.appendChild(msg);
 
     inner.appendChild(lead);
     inner.appendChild(copy);
@@ -392,7 +404,7 @@ const UI = {
     plate.appendChild(bar);
 
     c.replaceChildren(plate);
-    c.classList.remove('callout--bolter', 'callout--melta');
+    c.classList.remove('callout--bolter', 'callout--melta', 'callout--flak', 'callout--ammo');
     if (o.tone) c.classList.add('callout--' + o.tone);
     c.style.setProperty('--callout-ms', dur + 'ms');
     c.classList.remove('show');
