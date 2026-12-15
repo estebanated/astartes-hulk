@@ -274,6 +274,10 @@
       }
     }
 
+    if (q.playerbot) {
+      g.player.y = g.renderer.camY + g.renderer.h * 0.28;
+    }
+
     if (q.callout) {
       if (q.callout === 'bolter') {
         g.player.owned.bolter = false;

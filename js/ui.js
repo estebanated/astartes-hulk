@@ -399,6 +399,7 @@ const UI = {
     c.replaceChildren(plate);
     c.classList.remove('callout--bolter', 'callout--melta', 'callout--flak', 'callout--ammo');
     if (o.tone) c.classList.add('callout--' + o.tone);
+    c.classList.toggle('callout--top', o.position === 'top');
     c.style.setProperty('--callout-ms', dur + 'ms');
     c.classList.remove('show');
     void c.offsetWidth;

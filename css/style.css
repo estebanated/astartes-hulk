@@ -973,6 +973,14 @@ button.btn.ghost:hover {
   transform: translate(-50%, 0) scale(1);
   transition: opacity 200ms ease, transform 260ms cubic-bezier(0.2, 0.9, 0.25, 1), visibility 0s linear 0s;
 }
+.callout--top {
+  bottom: auto;
+  top: 12.5%;
+  transform: translate(-50%, -16px) scale(0.96);
+}
+.callout--top.show {
+  transform: translate(-50%, 0) scale(1);
+}
 .callout-plate {
   position: relative;
   padding: 2px;
@@ -1176,6 +1184,7 @@ button.btn.ghost:hover {
   .levels { grid-template-columns: 1fr; }
   .kicker { letter-spacing: 0.28em; }
   .callout { bottom: 12.5%; max-width: calc(100% - 24px); }
+  .callout--top { bottom: auto; top: 13%; }
   .callout-inner { gap: 10px; padding: 10px 14px 10px 12px; }
   .callout-badge { flex: 0 0 34px; width: 34px; height: 34px; }
   .callout-badge svg { width: 22px; height: 22px; }

@@ -1515,6 +1515,47 @@
     }
   }
 
+  /** Pickup callout moves to the top third when the player is in the bottom third of the screen. */
+  function calloutTopPlacementTest() {
+    const g = solo(0);
+    const p = g.player;
+    try {
+      const el = document.getElementById('callout');
+      const gameEl = document.getElementById('game');
+      const gameRect = gameEl.getBoundingClientRect();
+      const midY = gameRect.top + gameRect.height * 0.5;
+      const centerHalf = gameRect.height * (100 / 720);
+
+      // 1. Player centered -> bottom placement
+      p.y = g.renderer.camY;
+      p.armor = 2;
+      p.collect(new Pickup('flak', p.x, p.y), g);
+      const centerNoTop = !!(el && !el.classList.contains('callout--top'));
+      const centerRect = settledRect(el);
+      const centerAtBottom = !!(centerRect && centerRect.top > midY + centerHalf);
+
+      // 2. Player in bottom third (sy >= 2/3 h) -> top-third placement below crest
+      p.y = g.renderer.camY + g.renderer.h * 0.25;
+      p.owned.bolter = false;
+      p.collect(new Pickup('bolter', p.x, p.y), g);
+      const botHasTop = !!(el && el.classList.contains('callout--top'));
+      const topRect = settledRect(el);
+      const belowCrest = !!(topRect && topRect.top >= gameRect.top + gameRect.height * (46 / 720));
+      const inTopThird = !!(topRect && topRect.bottom <= gameRect.top + gameRect.height * (250 / 720));
+
+      // 3. Player back at center -> resets to bottom band
+      p.y = g.renderer.camY;
+      p.collect(new Pickup('ammo', p.x, p.y), g);
+      const resetNoTop = !!(el && !el.classList.contains('callout--top'));
+      const resetRect = settledRect(el);
+      const resetAtBottom = !!(resetRect && resetRect.top > midY + centerHalf);
+
+      return { centerNoTop, centerAtBottom, botHasTop, belowCrest, inTopThird, resetNoTop, resetAtBottom };
+    } finally {
+      UI.hideCallout();
+    }
+  }
+
   /** Top-of-screen yellow toast overlay stays suppressed even when callers invoke toast(). */
   function toastDisabledTest() {
     const g = solo(0);
@@ -1579,6 +1620,47 @@
     }
   }
 
+  /** Pickup callout moves to the top third when the player is in the bottom third of the screen. */
+  function calloutTopPlacementTest() {
+    const g = solo(0);
+    const p = g.player;
+    try {
+      const el = document.getElementById('callout');
+      const gameEl = document.getElementById('game');
+      const gameRect = gameEl.getBoundingClientRect();
+      const midY = gameRect.top + gameRect.height * 0.5;
+      const centerHalf = gameRect.height * (100 / 720);
+
+      // 1. Player centered -> bottom placement
+      p.y = g.renderer.camY;
+      p.armor = 2;
+      p.collect(new Pickup('flak', p.x, p.y), g);
+      const centerNoTop = !!(el && !el.classList.contains('callout--top'));
+      const centerRect = settledRect(el);
+      const centerAtBottom = !!(centerRect && centerRect.top > midY + centerHalf);
+
+      // 2. Player in bottom third (sy >= 2/3 h) -> top-third placement below crest
+      p.y = g.renderer.camY + g.renderer.h * 0.25;
+      p.owned.bolter = false;
+      p.collect(new Pickup('bolter', p.x, p.y), g);
+      const botHasTop = !!(el && el.classList.contains('callout--top'));
+      const topRect = settledRect(el);
+      const belowCrest = !!(topRect && topRect.top >= gameRect.top + gameRect.height * (46 / 720));
+      const inTopThird = !!(topRect && topRect.bottom <= gameRect.top + gameRect.height * (250 / 720));
+
+      // 3. Player back at center -> resets to bottom band
+      p.y = g.renderer.camY;
+      p.collect(new Pickup('ammo', p.x, p.y), g);
+      const resetNoTop = !!(el && !el.classList.contains('callout--top'));
+      const resetRect = settledRect(el);
+      const resetAtBottom = !!(resetRect && resetRect.top > midY + centerHalf);
+
+      return { centerNoTop, centerAtBottom, botHasTop, belowCrest, inTopThird, resetNoTop, resetAtBottom };
+    } finally {
+      UI.hideCallout();
+    }
+  }
+
   /** Melta ammo pickup raises the 'Additional Charges' overlay with cropped melta clip art. */
   async function pickupMeltaAmmoTest() {
     const g = solo(0);
@@ -1627,6 +1709,47 @@
         autoDismissed,
         clearedOnRestart,
       };
+    } finally {
+      UI.hideCallout();
+    }
+  }
+
+  /** Pickup callout moves to the top third when the player is in the bottom third of the screen. */
+  function calloutTopPlacementTest() {
+    const g = solo(0);
+    const p = g.player;
+    try {
+      const el = document.getElementById('callout');
+      const gameEl = document.getElementById('game');
+      const gameRect = gameEl.getBoundingClientRect();
+      const midY = gameRect.top + gameRect.height * 0.5;
+      const centerHalf = gameRect.height * (100 / 720);
+
+      // 1. Player centered -> bottom placement
+      p.y = g.renderer.camY;
+      p.armor = 2;
+      p.collect(new Pickup('flak', p.x, p.y), g);
+      const centerNoTop = !!(el && !el.classList.contains('callout--top'));
+      const centerRect = settledRect(el);
+      const centerAtBottom = !!(centerRect && centerRect.top > midY + centerHalf);
+
+      // 2. Player in bottom third (sy >= 2/3 h) -> top-third placement below crest
+      p.y = g.renderer.camY + g.renderer.h * 0.25;
+      p.owned.bolter = false;
+      p.collect(new Pickup('bolter', p.x, p.y), g);
+      const botHasTop = !!(el && el.classList.contains('callout--top'));
+      const topRect = settledRect(el);
+      const belowCrest = !!(topRect && topRect.top >= gameRect.top + gameRect.height * (46 / 720));
+      const inTopThird = !!(topRect && topRect.bottom <= gameRect.top + gameRect.height * (250 / 720));
+
+      // 3. Player back at center -> resets to bottom band
+      p.y = g.renderer.camY;
+      p.collect(new Pickup('ammo', p.x, p.y), g);
+      const resetNoTop = !!(el && !el.classList.contains('callout--top'));
+      const resetRect = settledRect(el);
+      const resetAtBottom = !!(resetRect && resetRect.top > midY + centerHalf);
+
+      return { centerNoTop, centerAtBottom, botHasTop, belowCrest, inTopThird, resetNoTop, resetAtBottom };
     } finally {
       UI.hideCallout();
     }
@@ -3957,6 +4080,12 @@
           pickupMeltaAmmo.avoidsCenter && pickupMeltaAmmo.aboveHud &&
           pickupMeltaAmmo.autoDismissed && pickupMeltaAmmo.clearedOnRestart);
         log.push({ pickupMeltaAmmo });
+
+        const calloutTop = calloutTopPlacementTest();
+        check('calloutTop', calloutTop.centerNoTop && calloutTop.centerAtBottom &&
+          calloutTop.botHasTop && calloutTop.belowCrest && calloutTop.inTopThird &&
+          calloutTop.resetNoTop && calloutTop.resetAtBottom);
+        log.push({ calloutTop });
 
         const toastDisabled = toastDisabledTest();
         check('toastDisabled', toastDisabled.noShow && toastDisabled.hidden);

@@ -745,7 +745,17 @@ class Game {
   shake(v) { this.fx.addShake(v); }
   flash(c, d) { this.fx.addFlash(c, d); }
   toast(msg) { UI.toast(msg); }
-  callout(opts) { UI.showCallout(opts); }
+  callout(opts) {
+    const o = opts || {};
+    if (o.position == null && this.player && this.renderer && this.renderer.h > 0) {
+      const sy = this.player.y - this.renderer.camY + this.renderer.h / 2;
+      if (sy >= this.renderer.h * (2 / 3)) {
+        UI.showCallout(Object.assign({}, o, { position: 'top' }));
+        return;
+      }
+    }
+    UI.showCallout(o);
+  }
 
   /* ======================================================================
      Scoring
