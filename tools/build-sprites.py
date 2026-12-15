@@ -47,6 +47,7 @@ MARINE_INB_FIREARMS = "marine_inbetweens_firearms.jpg"
 UI_CREST_SOURCE = "ui_crest.jpg"
 UI_BOLTER_SOURCE = "ui_bolter.jpg"
 UI_MELTA_SOURCE = "ui_melta.jpg"
+UI_AMMO_SOURCE = "ui_ammo.jpg"
 MARINE_INB_OVERRIDES = {}
 ENEMY_CORPSE_SPECS = [
     ("gaunt",      56,  36),
@@ -1386,6 +1387,116 @@ def compile_ui_weapon(src_path, key_color="green", max_w=220, max_h=112):
     return encode_png(out_w, out_h, out_rows), out_rows, out_w, out_h
 
 
+def compile_ui_ammo_from_bolter(bolter_path, max_w=220, max_h=112):
+    """Build a crisp pixel-art 2-clip stacked bolter ammo icon from ui_bolter.jpg."""
+    _, rows, cw, ch = compile_ui_weapon(bolter_path, key_color="green", max_w=400, max_h=400)
+    pitch = 8.54
+    x_start = 131.5
+    mag_w, mag_h = 12, 10  # rows r1..r10 below the receiver join
+    raw_mag = [[(0, 0, 0, 0) for _ in range(mag_w)] for _ in range(mag_h)]
+    for ri in range(mag_h):
+        yc = int(round(145 + (ri + 3) * pitch))
+        for ci in range(mag_w):
+            xc = int(round(x_start + ci * pitch))
+            if 0 <= xc < cw and 0 <= yc < ch:
+                px = rows[yc][xc]
+                if px[3] >= 128:
+                    raw_mag[ri][ci] = (px[0], px[1], px[2], 255)
+
+    OUTLINE = (9, 8, 19, 255)
+    BRASS_DK = (184, 122, 32, 255)
+    BRASS_MD = (232, 172, 58, 255)
+    BRASS_HI = (255, 226, 136, 255)
+    TIP_STL = (68, 76, 92, 255)
+
+    for ci in range(9, mag_w):
+        raw_mag[0][ci] = (0, 0, 0, 0)
+        raw_mag[1][ci] = (0, 0, 0, 0)
+
+    # Full detached clip adds 3 upper body rows (seated inside the receiver on the gun)
+    # so the curved magazine reads with authentic 40k sickle length before stacking.
+    ext = 3
+    clip_w, clip_h = mag_w + 2, mag_h + ext + 4
+    clip = [[(0, 0, 0, 0) for _ in range(clip_w)] for _ in range(clip_h)]
+    for er in range(ext):
+        src_row = raw_mag[1 if er == 0 else 2]
+        for x in range(1, 8):
+            clip[er + 3][x + 1] = src_row[x]
+    for y in range(mag_h):
+        for x in range(mag_w):
+            if raw_mag[y][x][3] > 0:
+                clip[y + ext + 3][x + 1] = raw_mag[y][x]
+
+    # Carve clean steel feed lips + 2 brass 25mm bolt shells peeking out the top
+    for x in range(2, 9):
+        clip[2][x] = OUTLINE if x in (2, 5, 8) else BRASS_DK
+        clip[3][x] = OUTLINE if x in (2, 8) else (BRASS_HI if x in (3, 6) else BRASS_MD)
+    for x in (3, 4, 6, 7):
+        clip[1][x] = TIP_STL if x in (3, 6) else BRASS_HI
+
+    # Add a uniform 1px #090813 outline around every foreground pixel
+    padded = [row[:] for row in clip]
+    for y in range(clip_h):
+        for x in range(clip_w):
+            if clip[y][x][3] > 0:
+                continue
+            has_nbr = any(
+                0 <= x + dx < clip_w and 0 <= y + dy < clip_h and clip[y + dy][x + dx][3] > 0
+                for dy, dx in ((-1, 0), (1, 0), (0, -1), (0, 1))
+            )
+            if has_nbr:
+                padded[y][x] = OUTLINE
+
+    # Rotate 90° CW -> horizontal clip with brass 25mm shells pointing right & curve below
+    horiz = rot90_cw(padded)
+    hw, hh = len(horiz[0]), len(horiz)
+
+    # Stack 2 clips: back clip slightly darkened below-left, front clip stacked cleanly above-right
+    dx_off, dy_off = 3, 6
+    lw = hw + dx_off
+    lh = hh + dy_off
+    canvas = [[(0, 0, 0, 0) for _ in range(lw)] for _ in range(lh)]
+
+    def blit_clip(ox, oy, dim):
+        for y in range(hh):
+            for x in range(hw):
+                r, g, b, a = horiz[y][x]
+                if a == 0:
+                    continue
+                if dim and (r, g, b, a) != OUTLINE:
+                    r = int(r * 0.78)
+                    g = int(g * 0.78)
+                    b = int(b * 0.80)
+                canvas[oy + y][ox + x] = (r, g, b, 255)
+
+    blit_clip(0, dy_off, True)
+    blit_clip(dx_off, 0, False)
+
+    # Tight trim & integer nearest-neighbor upscale to match ui_bolter / ui_melta height
+    min_x, min_y, max_x, max_y = lw, lh, -1, -1
+    for y in range(lh):
+        for x in range(lw):
+            if canvas[y][x][3] > 0:
+                min_x = min(min_x, x); max_x = max(max_x, x)
+                min_y = min(min_y, y); max_y = max(max_y, y)
+    tw = max_x - min_x + 1
+    th = max_y - min_y + 1
+    scale = max(1, min(max_w // tw, max_h // th))
+    out_w = tw * scale
+    out_h = th * scale
+    out_rows = [[(0, 0, 0, 0) for _ in range(out_w)] for _ in range(out_h)]
+    for y in range(th):
+        for x in range(tw):
+            col = canvas[min_y + y][min_x + x]
+            if col[3] == 0:
+                continue
+            for sy in range(scale):
+                for sx in range(scale):
+                    out_rows[y * scale + sy][x * scale + sx] = col
+
+    return encode_png(out_w, out_h, out_rows), out_rows, out_w, out_h
+
+
 def build():
     if not os.path.exists(SRC_IMG):
         sys.exit(f"missing source image: {SRC_IMG}")
@@ -1533,6 +1644,20 @@ def build():
         ui_asset_lines.append(f'  "melta": "data:image/png;base64,{mb64}",')
         ui_meta_lines.append(f'  "melta": {{ width: {mw}, height: {mh} }},')
         ui_extra_outputs.append(("melta", mpng, mrows, mw, mh))
+
+    ammo_path = os.path.join(ROOT, "tools", "sprite-sources", UI_AMMO_SOURCE)
+    if os.path.exists(ammo_path):
+        apng, arows, aw, ah = compile_ui_weapon(ammo_path, key_color="green")
+        ab64 = base64.b64encode(apng).decode("ascii")
+        ui_asset_lines.append(f'  "ammo": "data:image/png;base64,{ab64}",')
+        ui_meta_lines.append(f'  "ammo": {{ width: {aw}, height: {ah} }},')
+        ui_extra_outputs.append(("ammo", apng, arows, aw, ah))
+    elif os.path.exists(bolter_path):
+        apng, arows, aw, ah = compile_ui_ammo_from_bolter(bolter_path)
+        ab64 = base64.b64encode(apng).decode("ascii")
+        ui_asset_lines.append(f'  "ammo": "data:image/png;base64,{ab64}",')
+        ui_meta_lines.append(f'  "ammo": {{ width: {aw}, height: {ah} }},')
+        ui_extra_outputs.append(("ammo", apng, arows, aw, ah))
 
     asset_lines = "\n".join(f'  "{k}": "data:image/png;base64,{d}",' for k, _, _, d, _ in assets)
     meta_lines = "\n".join(

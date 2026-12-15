@@ -1158,6 +1158,25 @@ button.btn.ghost:hover {
 .callout--flak .callout-bar-fill {
   background: linear-gradient(90deg, #56c8ff, #d4f4ff);
 }
+.callout--ammo {
+  filter: drop-shadow(0 12px 28px rgba(0, 0, 0, 0.86)) drop-shadow(0 0 22px rgba(255, 196, 107, 0.36));
+  --callout-art-glow: rgba(255, 196, 107, 0.24);
+  --callout-art-border: rgba(255, 204, 118, 0.54);
+}
+.callout--ammo .callout-plate {
+  background: linear-gradient(135deg, #ffe9b3 0%, #f0b048 45%, #8f6324 75%, #ffe6ad 100%);
+}
+.callout--ammo .callout-inner {
+  background: linear-gradient(180deg, rgba(24, 19, 13, 0.96) 0%, rgba(10, 9, 8, 0.97) 100%);
+}
+.callout--ammo .callout-title {
+  text-transform: none;
+  color: #ffefc6;
+  text-shadow: 0 1px 10px rgba(240, 176, 56, 0.42);
+}
+.callout--ammo .callout-bar-fill {
+  background: linear-gradient(90deg, #ffba49, #fff0be);
+}
 @keyframes calloutDrain {
   from { transform: scaleX(1); }
   to   { transform: scaleX(0); }

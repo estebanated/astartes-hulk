@@ -1508,6 +1508,60 @@
     }
   }
 
+  /** Ammo pickup raises the 25mm rounds overlay with stacked clips art and shorter duration. */
+  async function pickupAmmoTest() {
+    const g = solo(0);
+    const p = g.player;
+    try {
+      p.reserve = 8;
+      UI.hideCallout();
+      p.collect(new Pickup('ammo', p.x, p.y), g);
+      const reserveOk = p.reserve === 16;
+
+      const el = document.getElementById('callout');
+      const shown = !!(el && el.classList.contains('show') && el.classList.contains('callout--ammo'));
+      const img = el ? el.querySelector('img.callout-weapon-img') : null;
+      if (img && !img.complete) {
+        await new Promise((res) => { img.addEventListener('load', res, { once: true }); setTimeout(res, 200); });
+      }
+      const hasImg = !!(img && img.naturalWidth > 0);
+      const onlyRoundsText = !!(el && el.textContent.trim() === '25mm EXPLOSIVE ROUNDS' &&
+        !el.querySelector('.callout-kicker') && !el.querySelector('.callout-msg'));
+      const ms = el ? el.style.getPropertyValue('--callout-ms') : '';
+      const shorterDur = parseInt(ms, 10) > 0 && parseInt(ms, 10) < 4600;
+
+      await new Promise((r) => setTimeout(r, 300));
+      const rect = el ? el.getBoundingClientRect() : null;
+      const gameRect = document.getElementById('game').getBoundingClientRect();
+      const midY = gameRect.top + gameRect.height * 0.5;
+      const centerHalf = gameRect.height * (100 / 720);
+      const avoidsCenter = !!(rect && (rect.top > midY + centerHalf || rect.bottom < midY - centerHalf));
+      const aboveHud = !!(rect && rect.bottom <= gameRect.bottom - gameRect.height * (68 / 720));
+
+      UI.showCallout({ tone: 'ammo', title: '25mm EXPLOSIVE ROUNDS', duration: 60 });
+      await new Promise((r) => setTimeout(r, 150));
+      const autoDismissed = !!(el && !el.classList.contains('show'));
+
+      p.collect(new Pickup('ammo', p.x, p.y), g);
+      g.startLevel(0);
+      const clearedOnRestart = !!(el && !el.classList.contains('show'));
+
+      return {
+        reserveOk,
+        shown,
+        hasImg,
+        onlyRoundsText,
+        shorterDur,
+        avoidsCenter,
+        aboveHud,
+        autoDismissed,
+        clearedOnRestart,
+      };
+    } finally {
+      UI.hideCallout();
+    }
+  }
+
   /** Kills in reach stain the armour through four stages; flak scrubs it. */
   function bloodTest() {
     const g = solo(0);
@@ -3151,6 +3205,19 @@
         uiMeltaEntry.img.naturalWidth + 'x' + uiMeltaEntry.img.naturalHeight);
     }
 
+    const hasUiAmmo = !!(typeof window.UI_ASSETS === 'object' && window.UI_ASSETS && window.UI_ASSETS.ammo);
+    const uiAmmoMeta = (typeof window.UI_META === 'object' && window.UI_META) ? window.UI_META.ammo : null;
+    const uiAmmoEntry = g.renderer.uiAssets && g.renderer.uiAssets.ammo;
+    check('ui.ammo.asset', hasUiAmmo);
+    check('ui.ammo.meta', !!(uiAmmoMeta && uiAmmoMeta.width > 0 && uiAmmoMeta.height > 0));
+    check('ui.ammo.ready', !!(uiAmmoEntry && uiAmmoEntry.ready));
+    if (uiAmmoMeta && uiAmmoEntry && uiAmmoEntry.ready) {
+      check('ui.ammo.natSize',
+        uiAmmoEntry.img.naturalWidth === uiAmmoMeta.width &&
+        uiAmmoEntry.img.naturalHeight === uiAmmoMeta.height,
+        uiAmmoEntry.img.naturalWidth + 'x' + uiAmmoEntry.img.naturalHeight);
+    }
+
     return { keys, dims, marineDraws, marineMinPx, xenoDraws, corpseDraws, marineDeadDraws, crestPx };
   }
 
@@ -3723,6 +3790,13 @@
           pickupFlak.shorterDur && pickupFlak.avoidsCenter && pickupFlak.aboveHud &&
           pickupFlak.autoDismissed && pickupFlak.clearedOnRestart);
         log.push({ pickupFlak });
+
+        const pickupAmmo = await pickupAmmoTest();
+        check('pickupAmmo', pickupAmmo.reserveOk && pickupAmmo.shown && pickupAmmo.hasImg &&
+          pickupAmmo.onlyRoundsText && pickupAmmo.shorterDur &&
+          pickupAmmo.avoidsCenter && pickupAmmo.aboveHud &&
+          pickupAmmo.autoDismissed && pickupAmmo.clearedOnRestart);
+        log.push({ pickupAmmo });
 
         const blood = bloodTest();
         check('blood', blood.farPoints === 0 && blood.stageCount === 3 && blood.drenched &&

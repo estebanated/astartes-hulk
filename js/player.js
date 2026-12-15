@@ -1003,7 +1003,17 @@ class Player {
         if (this.owned.bolter && this.mag === 0 && this.reload <= 0) {
           this.reload = PLAYER.reloadTime; this.reloadTotal = PLAYER.reloadTime; this.reloadWeapon = 'bolter';
         }
-        g.toast('+8 BOLT ROUNDS');
+        if (typeof g.callout === 'function') {
+          const img = (typeof window !== 'undefined' && window.UI_ASSETS && window.UI_ASSETS.ammo) || '';
+          g.callout({
+            tone: 'ammo',
+            image: img,
+            title: '25mm EXPLOSIVE ROUNDS',
+            duration: 2400,
+          });
+        } else {
+          g.toast('+8 BOLT ROUNDS');
+        }
         break;
       case 'melta':
         if (!this.owned.melta) {
