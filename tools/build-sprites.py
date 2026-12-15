@@ -48,6 +48,7 @@ UI_CREST_SOURCE = "ui_crest.jpg"
 UI_BOLTER_SOURCE = "ui_bolter.jpg"
 UI_MELTA_SOURCE = "ui_melta.jpg"
 UI_AMMO_SOURCE = "ui_ammo.jpg"
+UI_MELTA_AMMO_SOURCE = "ui_melta_ammo.jpg"
 MARINE_INB_OVERRIDES = {}
 ENEMY_CORPSE_SPECS = [
     ("gaunt",      56,  36),
@@ -1387,6 +1388,132 @@ def compile_ui_weapon(src_path, key_color="green", max_w=220, max_h=112):
     return encode_png(out_w, out_h, out_rows), out_rows, out_w, out_h
 
 
+def compile_ui_melta_ammo_from_melta(melta_path, max_w=160, max_h=112):
+    """Crop the single glowing cyan melta canister ('clip') cleanly from ui_melta.jpg."""
+    _, rows, cw, ch = compile_ui_weapon(melta_path, key_color="magenta", max_w=400, max_h=400)
+    x0, x1 = 110, min(cw, 206)
+    y0, y1 = 138, min(ch, 233)
+    kw, kh = x1 - x0, y1 - y0
+    buf = [[(0, 0, 0, 0) for _ in range(kw)] for _ in range(kh)]
+    for y in range(kh):
+        gy = y0 + y
+        for x in range(kw):
+            gx = x0 + x
+            if gy < 148 and gx < 126:
+                continue
+            if gy < 144 and gx > 168:
+                continue
+            px = rows[gy][gx]
+            if px[3] > 8:
+                buf[y][x] = px
+
+    # Keep only the single largest connected foreground component (the canister itself)
+    seen = [[False] * kw for _ in range(kh)]
+    comps = []
+    for y in range(kh):
+        for x in range(kw):
+            if buf[y][x][3] <= 8 or seen[y][x]:
+                continue
+            q = deque([(x, y)])
+            seen[y][x] = True
+            pts = []
+            while q:
+                cx, cy = q.popleft()
+                pts.append((cx, cy))
+                for dy in (-1, 0, 1):
+                    for dx in (-1, 0, 1):
+                        if dx == 0 and dy == 0:
+                            continue
+                        nx, ny = cx + dx, cy + dy
+                        if 0 <= nx < kw and 0 <= ny < kh and not seen[ny][nx] and buf[ny][nx][3] > 8:
+                            seen[ny][nx] = True
+                            q.append((nx, ny))
+            comps.append(pts)
+    if not comps:
+        raise RuntimeError("compile_ui_melta_ammo_from_melta: empty canister crop")
+    best = max(comps, key=len)
+    keep = set(best)
+    for y in range(kh):
+        for x in range(kw):
+            if (x, y) not in keep:
+                buf[y][x] = (0, 0, 0, 0)
+
+    # Cap the severed feed-neck top rows with a clean crisp dark outline
+    OUTLINE = (9, 8, 19, 255)
+    for x in range(kw):
+        if buf[0][x][3] > 8:
+            buf[0][x] = OUTLINE
+        if kh > 1 and buf[1][x][3] > 8 and buf[0][x][3] > 8:
+            buf[1][x] = OUTLINE
+        for y in range(1, min(14, kh)):
+            if buf[y][x][3] > 64 and buf[y - 1][x][3] <= 8:
+                buf[y][x] = OUTLINE
+                if y + 1 < kh and buf[y + 1][x][3] > 64:
+                    buf[y + 1][x] = OUTLINE
+
+    min_x, min_y, max_x, max_y = kw, kh, -1, -1
+    for y in range(kh):
+        for x in range(kw):
+            if buf[y][x][3] > 8:
+                min_x = min(min_x, x); max_x = max(max_x, x)
+                min_y = min(min_y, y); max_y = max(max_y, y)
+    pad = 3
+    cw2 = max_x - min_x + 1 + pad * 2
+    ch2 = max_y - min_y + 1 + pad * 2
+    scale = min(max_w / cw2, max_h / ch2, 1.0)
+    out_w = max(1, int(round(cw2 * scale)))
+    out_h = max(1, int(round(ch2 * scale)))
+    out_rows = [[(0, 0, 0, 0) for _ in range(out_w)] for _ in range(out_h)]
+
+    def src_at(sx, sy):
+        bx = min_x + sx - pad
+        by = min_y + sy - pad
+        if 0 <= bx < kw and 0 <= by < kh:
+            return buf[by][bx]
+        return (0, 0, 0, 0)
+
+    for dy in range(out_h):
+        sy0 = (dy * ch2) / out_h
+        sy1 = ((dy + 1) * ch2) / out_h
+        iy0 = max(0, int(math.floor(sy0)))
+        iy1 = min(ch2, int(math.ceil(sy1)))
+        for dx in range(out_w):
+            sx0 = (dx * cw2) / out_w
+            sx1 = ((dx + 1) * cw2) / out_w
+            ix0 = max(0, int(math.floor(sx0)))
+            ix1 = min(cw2, int(math.ceil(sx1)))
+            wt_sum = pr = pg = pb = pa = 0.0
+            for sy in range(iy0, iy1):
+                wy = min(sy + 1.0, sy1) - max(float(sy), sy0)
+                if wy <= 0.0:
+                    continue
+                for sx in range(ix0, ix1):
+                    wx = min(sx + 1.0, sx1) - max(float(sx), sx0)
+                    if wx <= 0.0:
+                        continue
+                    wt = wx * wy
+                    r, g, b, ab = src_at(sx, sy)
+                    a = ab / 255.0
+                    wt_sum += wt
+                    pa += a * wt
+                    if a > 0.0:
+                        pr += r * a * wt
+                        pg += g * a * wt
+                        pb += b * a * wt
+            if wt_sum > 0.0 and pa > 0.0:
+                alpha_f = min(1.0, pa / wt_sum)
+                a_byte = int(round(alpha_f * 255))
+                if a_byte >= 2:
+                    out_rows[dy][dx] = (
+                        int(round(min(255.0, pr / pa))),
+                        int(round(min(255.0, pg / pa))),
+                        int(round(min(255.0, pb / pa))),
+                        a_byte,
+                    )
+
+    return encode_png(out_w, out_h, out_rows), out_rows, out_w, out_h
+
+
 def compile_ui_ammo_from_bolter(bolter_path, max_w=220, max_h=112):
     """Build a crisp pixel-art 2-clip stacked bolter ammo icon from ui_bolter.jpg."""
     _, rows, cw, ch = compile_ui_weapon(bolter_path, key_color="green", max_w=400, max_h=400)
@@ -1493,6 +1620,132 @@ def compile_ui_ammo_from_bolter(bolter_path, max_w=220, max_h=112):
             for sy in range(scale):
                 for sx in range(scale):
                     out_rows[y * scale + sy][x * scale + sx] = col
+
+    return encode_png(out_w, out_h, out_rows), out_rows, out_w, out_h
+
+
+def compile_ui_melta_ammo_from_melta(melta_path, max_w=160, max_h=112):
+    """Crop the single glowing cyan melta canister ('clip') cleanly from ui_melta.jpg."""
+    _, rows, cw, ch = compile_ui_weapon(melta_path, key_color="magenta", max_w=400, max_h=400)
+    x0, x1 = 110, min(cw, 206)
+    y0, y1 = 138, min(ch, 233)
+    kw, kh = x1 - x0, y1 - y0
+    buf = [[(0, 0, 0, 0) for _ in range(kw)] for _ in range(kh)]
+    for y in range(kh):
+        gy = y0 + y
+        for x in range(kw):
+            gx = x0 + x
+            if gy < 148 and gx < 126:
+                continue
+            if gy < 144 and gx > 168:
+                continue
+            px = rows[gy][gx]
+            if px[3] > 8:
+                buf[y][x] = px
+
+    # Keep only the single largest connected foreground component (the canister itself)
+    seen = [[False] * kw for _ in range(kh)]
+    comps = []
+    for y in range(kh):
+        for x in range(kw):
+            if buf[y][x][3] <= 8 or seen[y][x]:
+                continue
+            q = deque([(x, y)])
+            seen[y][x] = True
+            pts = []
+            while q:
+                cx, cy = q.popleft()
+                pts.append((cx, cy))
+                for dy in (-1, 0, 1):
+                    for dx in (-1, 0, 1):
+                        if dx == 0 and dy == 0:
+                            continue
+                        nx, ny = cx + dx, cy + dy
+                        if 0 <= nx < kw and 0 <= ny < kh and not seen[ny][nx] and buf[ny][nx][3] > 8:
+                            seen[ny][nx] = True
+                            q.append((nx, ny))
+            comps.append(pts)
+    if not comps:
+        raise RuntimeError("compile_ui_melta_ammo_from_melta: empty canister crop")
+    best = max(comps, key=len)
+    keep = set(best)
+    for y in range(kh):
+        for x in range(kw):
+            if (x, y) not in keep:
+                buf[y][x] = (0, 0, 0, 0)
+
+    # Cap the severed feed-neck top rows with a clean crisp dark outline
+    OUTLINE = (9, 8, 19, 255)
+    for x in range(kw):
+        if buf[0][x][3] > 8:
+            buf[0][x] = OUTLINE
+        if kh > 1 and buf[1][x][3] > 8 and buf[0][x][3] > 8:
+            buf[1][x] = OUTLINE
+        for y in range(1, min(14, kh)):
+            if buf[y][x][3] > 64 and buf[y - 1][x][3] <= 8:
+                buf[y][x] = OUTLINE
+                if y + 1 < kh and buf[y + 1][x][3] > 64:
+                    buf[y + 1][x] = OUTLINE
+
+    min_x, min_y, max_x, max_y = kw, kh, -1, -1
+    for y in range(kh):
+        for x in range(kw):
+            if buf[y][x][3] > 8:
+                min_x = min(min_x, x); max_x = max(max_x, x)
+                min_y = min(min_y, y); max_y = max(max_y, y)
+    pad = 3
+    cw2 = max_x - min_x + 1 + pad * 2
+    ch2 = max_y - min_y + 1 + pad * 2
+    scale = min(max_w / cw2, max_h / ch2, 1.0)
+    out_w = max(1, int(round(cw2 * scale)))
+    out_h = max(1, int(round(ch2 * scale)))
+    out_rows = [[(0, 0, 0, 0) for _ in range(out_w)] for _ in range(out_h)]
+
+    def src_at(sx, sy):
+        bx = min_x + sx - pad
+        by = min_y + sy - pad
+        if 0 <= bx < kw and 0 <= by < kh:
+            return buf[by][bx]
+        return (0, 0, 0, 0)
+
+    for dy in range(out_h):
+        sy0 = (dy * ch2) / out_h
+        sy1 = ((dy + 1) * ch2) / out_h
+        iy0 = max(0, int(math.floor(sy0)))
+        iy1 = min(ch2, int(math.ceil(sy1)))
+        for dx in range(out_w):
+            sx0 = (dx * cw2) / out_w
+            sx1 = ((dx + 1) * cw2) / out_w
+            ix0 = max(0, int(math.floor(sx0)))
+            ix1 = min(cw2, int(math.ceil(sx1)))
+            wt_sum = pr = pg = pb = pa = 0.0
+            for sy in range(iy0, iy1):
+                wy = min(sy + 1.0, sy1) - max(float(sy), sy0)
+                if wy <= 0.0:
+                    continue
+                for sx in range(ix0, ix1):
+                    wx = min(sx + 1.0, sx1) - max(float(sx), sx0)
+                    if wx <= 0.0:
+                        continue
+                    wt = wx * wy
+                    r, g, b, ab = src_at(sx, sy)
+                    a = ab / 255.0
+                    wt_sum += wt
+                    pa += a * wt
+                    if a > 0.0:
+                        pr += r * a * wt
+                        pg += g * a * wt
+                        pb += b * a * wt
+            if wt_sum > 0.0 and pa > 0.0:
+                alpha_f = min(1.0, pa / wt_sum)
+                a_byte = int(round(alpha_f * 255))
+                if a_byte >= 2:
+                    out_rows[dy][dx] = (
+                        int(round(min(255.0, pr / pa))),
+                        int(round(min(255.0, pg / pa))),
+                        int(round(min(255.0, pb / pa))),
+                        a_byte,
+                    )
 
     return encode_png(out_w, out_h, out_rows), out_rows, out_w, out_h
 
@@ -1658,6 +1911,20 @@ def build():
         ui_asset_lines.append(f'  "ammo": "data:image/png;base64,{ab64}",')
         ui_meta_lines.append(f'  "ammo": {{ width: {aw}, height: {ah} }},')
         ui_extra_outputs.append(("ammo", apng, arows, aw, ah))
+
+    melta_ammo_path = os.path.join(ROOT, "tools", "sprite-sources", UI_MELTA_AMMO_SOURCE)
+    if os.path.exists(melta_ammo_path):
+        mapng, marows, maw, mah = compile_ui_weapon(melta_ammo_path, key_color="magenta")
+        mab64 = base64.b64encode(mapng).decode("ascii")
+        ui_asset_lines.append(f'  "meltaAmmo": "data:image/png;base64,{mab64}",')
+        ui_meta_lines.append(f'  "meltaAmmo": {{ width: {maw}, height: {mah} }},')
+        ui_extra_outputs.append(("meltaAmmo", mapng, marows, maw, mah))
+    elif os.path.exists(melta_path):
+        mapng, marows, maw, mah = compile_ui_melta_ammo_from_melta(melta_path)
+        mab64 = base64.b64encode(mapng).decode("ascii")
+        ui_asset_lines.append(f'  "meltaAmmo": "data:image/png;base64,{mab64}",')
+        ui_meta_lines.append(f'  "meltaAmmo": {{ width: {maw}, height: {mah} }},')
+        ui_extra_outputs.append(("meltaAmmo", mapng, marows, maw, mah))
 
     asset_lines = "\n".join(f'  "{k}": "data:image/png;base64,{d}",' for k, _, _, d, _ in assets)
     meta_lines = "\n".join(

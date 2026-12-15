@@ -1044,7 +1044,17 @@ class Player {
         break;
       case 'meltaAmmo':
         this.meltaReserve += 3;
-        g.toast('+3 MELTA CHARGES');
+        if (typeof g.callout === 'function') {
+          const img = (typeof window !== 'undefined' && window.UI_ASSETS && window.UI_ASSETS.meltaAmmo) || '';
+          g.callout({
+            tone: 'melta',
+            image: img,
+            title: 'Additional Charges',
+            duration: 2400,
+          });
+        } else {
+          g.toast('+3 MELTA CHARGES');
+        }
         break;
       case 'flak':
         this.armor = Math.min(PLAYER.maxArmor, this.armor + 1);

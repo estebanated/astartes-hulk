@@ -1579,6 +1579,59 @@
     }
   }
 
+  /** Melta ammo pickup raises the 'Additional Charges' overlay with cropped melta clip art. */
+  async function pickupMeltaAmmoTest() {
+    const g = solo(0);
+    const p = g.player;
+    try {
+      p.meltaReserve = 2;
+      UI.hideCallout();
+      p.collect(new Pickup('meltaAmmo', p.x, p.y), g);
+      const reserveOk = p.meltaReserve === 5;
+
+      const el = document.getElementById('callout');
+      const shown = !!(el && el.classList.contains('show') && el.classList.contains('callout--melta'));
+      const img = el ? el.querySelector('img.callout-weapon-img') : null;
+      if (img && !img.complete) {
+        await new Promise((res) => { img.addEventListener('load', res, { once: true }); setTimeout(res, 200); });
+      }
+      const hasImg = !!(img && img.naturalWidth > 0);
+      const onlyChargesText = !!(el && el.textContent.trim() === 'Additional Charges' &&
+        !el.querySelector('.callout-kicker') && !el.querySelector('.callout-msg'));
+      const ms = el ? el.style.getPropertyValue('--callout-ms') : '';
+      const shorterDur = parseInt(ms, 10) > 0 && parseInt(ms, 10) < 4600;
+
+      const rect = settledRect(el);
+      const gameRect = document.getElementById('game').getBoundingClientRect();
+      const midY = gameRect.top + gameRect.height * 0.5;
+      const centerHalf = gameRect.height * (100 / 720);
+      const avoidsCenter = !!(rect && (rect.top > midY + centerHalf || rect.bottom < midY - centerHalf));
+      const aboveHud = !!(rect && rect.bottom <= gameRect.bottom - gameRect.height * (68 / 720));
+
+      UI.showCallout({ tone: 'melta', title: 'Additional Charges', duration: 60 });
+      await new Promise((r) => setTimeout(r, 150));
+      const autoDismissed = !!(el && !el.classList.contains('show'));
+
+      p.collect(new Pickup('meltaAmmo', p.x, p.y), g);
+      g.startLevel(0);
+      const clearedOnRestart = !!(el && !el.classList.contains('show'));
+
+      return {
+        reserveOk,
+        shown,
+        hasImg,
+        onlyChargesText,
+        shorterDur,
+        avoidsCenter,
+        aboveHud,
+        autoDismissed,
+        clearedOnRestart,
+      };
+    } finally {
+      UI.hideCallout();
+    }
+  }
+
   /** Top-of-screen yellow toast overlay stays suppressed even when callers invoke toast(). */
   function toastDisabledTest() {
     const g = solo(0);
@@ -3246,6 +3299,19 @@
         uiAmmoEntry.img.naturalWidth + 'x' + uiAmmoEntry.img.naturalHeight);
     }
 
+    const hasUiMeltaAmmo = !!(typeof window.UI_ASSETS === 'object' && window.UI_ASSETS && window.UI_ASSETS.meltaAmmo);
+    const uiMeltaAmmoMeta = (typeof window.UI_META === 'object' && window.UI_META) ? window.UI_META.meltaAmmo : null;
+    const uiMeltaAmmoEntry = g.renderer.uiAssets && g.renderer.uiAssets.meltaAmmo;
+    check('ui.meltaAmmo.asset', hasUiMeltaAmmo);
+    check('ui.meltaAmmo.meta', !!(uiMeltaAmmoMeta && uiMeltaAmmoMeta.width > 0 && uiMeltaAmmoMeta.height > 0));
+    check('ui.meltaAmmo.ready', !!(uiMeltaAmmoEntry && uiMeltaAmmoEntry.ready));
+    if (uiMeltaAmmoMeta && uiMeltaAmmoEntry && uiMeltaAmmoEntry.ready) {
+      check('ui.meltaAmmo.natSize',
+        uiMeltaAmmoEntry.img.naturalWidth === uiMeltaAmmoMeta.width &&
+        uiMeltaAmmoEntry.img.naturalHeight === uiMeltaAmmoMeta.height,
+        uiMeltaAmmoEntry.img.naturalWidth + 'x' + uiMeltaAmmoEntry.img.naturalHeight);
+    }
+
     return { keys, dims, marineDraws, marineMinPx, xenoDraws, corpseDraws, marineDeadDraws, crestPx };
   }
 
@@ -3825,6 +3891,13 @@
           pickupAmmo.avoidsCenter && pickupAmmo.aboveHud &&
           pickupAmmo.autoDismissed && pickupAmmo.clearedOnRestart);
         log.push({ pickupAmmo });
+
+        const pickupMeltaAmmo = await pickupMeltaAmmoTest();
+        check('pickupMeltaAmmo', pickupMeltaAmmo.reserveOk && pickupMeltaAmmo.shown && pickupMeltaAmmo.hasImg &&
+          pickupMeltaAmmo.onlyChargesText && pickupMeltaAmmo.shorterDur &&
+          pickupMeltaAmmo.avoidsCenter && pickupMeltaAmmo.aboveHud &&
+          pickupMeltaAmmo.autoDismissed && pickupMeltaAmmo.clearedOnRestart);
+        log.push({ pickupMeltaAmmo });
 
         const toastDisabled = toastDisabledTest();
         check('toastDisabled', toastDisabled.noShow && toastDisabled.hidden);

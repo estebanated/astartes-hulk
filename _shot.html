@@ -286,6 +286,8 @@
         g.player.collect(new Pickup('flak', g.player.x, g.player.y), g);
       } else if (q.callout === 'ammo') {
         g.player.collect(new Pickup('ammo', g.player.x, g.player.y), g);
+      } else if (q.callout === 'meltaAmmo') {
+        g.player.collect(new Pickup('meltaAmmo', g.player.x, g.player.y), g);
       } else {
         g.player.dashSpin = false;
         g.player.owned.sword = false;
