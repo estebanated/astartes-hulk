@@ -948,6 +948,138 @@ button.btn.ghost:hover {
 .toast.show { opacity: 1; transform: translate(-50%, 0); }
 
 /* ======================================================================
+   POWERUP CALLOUT
+   ====================================================================== */
+
+.callout {
+  position: absolute;
+  left: 50%;
+  bottom: 13.5%;
+  z-index: 25;
+  width: max-content;
+  max-width: min(640px, calc(100% - 48px));
+  pointer-events: none;
+  user-select: none;
+  opacity: 0;
+  visibility: hidden;
+  transform: translate(-50%, 16px) scale(0.96);
+  transition: opacity 240ms ease, transform 260ms cubic-bezier(0.2, 0.9, 0.25, 1), visibility 0s linear 240ms;
+  filter: drop-shadow(0 12px 28px rgba(0, 0, 0, 0.85)) drop-shadow(0 0 22px rgba(126, 224, 255, 0.34));
+}
+.callout.show {
+  opacity: 1;
+  visibility: visible;
+  transform: translate(-50%, 0) scale(1);
+  transition: opacity 200ms ease, transform 260ms cubic-bezier(0.2, 0.9, 0.25, 1), visibility 0s linear 0s;
+}
+.callout-plate {
+  position: relative;
+  padding: 2px;
+  clip-path: var(--chamfer-sm);
+  background: linear-gradient(135deg, #a6f2ff 0%, #f0c96a 42%, #72d8ff 72%, #ffe9b8 100%);
+}
+.callout-inner {
+  clip-path: var(--chamfer-sm-in);
+  background: linear-gradient(180deg, rgba(16, 23, 34, 0.95) 0%, rgba(7, 10, 15, 0.96) 100%);
+  display: flex;
+  align-items: center;
+  gap: 15px;
+  padding: 12px 22px 15px 18px;
+}
+.callout-badge {
+  flex: 0 0 44px;
+  width: 44px;
+  height: 44px;
+  display: grid;
+  place-items: center;
+  border-radius: 50%;
+  background: radial-gradient(circle, rgba(126, 224, 255, 0.24) 0%, rgba(240, 196, 96, 0.08) 65%, transparent 100%);
+  border: 1px solid rgba(143, 230, 255, 0.55);
+  box-shadow: inset 0 0 12px rgba(143, 230, 255, 0.25);
+  color: #a6f2ff;
+}
+.callout-badge svg {
+  width: 28px;
+  height: 28px;
+  display: block;
+}
+.callout.show .callout-badge svg {
+  animation: calloutSpin 6s linear infinite;
+}
+.callout-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  text-align: left;
+}
+.callout-kicker {
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.34em;
+  text-transform: uppercase;
+  color: #8fe6ff;
+  text-shadow: 0 0 10px rgba(143, 230, 255, 0.45);
+}
+.callout-title {
+  font-size: clamp(16px, 1.9vw, 21px);
+  font-weight: 800;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: #ffefc6;
+  text-shadow: 0 1px 10px rgba(240, 176, 56, 0.38);
+  line-height: 1.15;
+}
+.callout-msg {
+  font-size: 12.5px;
+  letter-spacing: 0.07em;
+  color: #e8e2d4;
+  line-height: 1.45;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+.callout-key {
+  display: inline-block;
+  font-family: var(--mono);
+  font-size: 12px;
+  font-weight: 800;
+  letter-spacing: 0.12em;
+  padding: 2px 9px;
+  color: #140d02;
+  background: linear-gradient(180deg, #ffefc2 0%, #dda23c 100%);
+  border: 1px solid #fff5d8;
+  border-radius: 3px;
+  box-shadow: 0 2px 0 #5c3e0d, 0 0 12px rgba(244, 198, 96, 0.55);
+}
+.callout-bar {
+  position: absolute;
+  left: 13px;
+  right: 13px;
+  bottom: 3px;
+  height: 3px;
+  background: rgba(143, 230, 255, 0.16);
+  overflow: hidden;
+}
+.callout-bar-fill {
+  width: 100%;
+  height: 100%;
+  transform-origin: left center;
+  background: linear-gradient(90deg, #8fe6ff, #f6cf78);
+}
+.callout.show .callout-bar-fill {
+  animation: calloutDrain var(--callout-ms, 4600ms) linear forwards;
+}
+@keyframes calloutDrain {
+  from { transform: scaleX(1); }
+  to   { transform: scaleX(0); }
+}
+@keyframes calloutSpin {
+  from { transform: rotate(0deg); }
+  to   { transform: rotate(360deg); }
+}
+
+/* ======================================================================
    SMALL SCREENS — compress the chrome rather than make the marine scroll
    for his own control list
    ====================================================================== */
@@ -969,6 +1101,13 @@ button.btn.ghost:hover {
 @media (max-width: 700px) {
   .levels { grid-template-columns: 1fr; }
   .kicker { letter-spacing: 0.28em; }
+  .callout { bottom: 15%; max-width: calc(100% - 24px); }
+  .callout-inner { gap: 10px; padding: 9px 14px 12px 12px; }
+  .callout-badge { flex: 0 0 34px; width: 34px; height: 34px; }
+  .callout-badge svg { width: 22px; height: 22px; }
+  .callout-title { font-size: 15px; }
+  .callout-msg { font-size: 11px; gap: 4px; }
+  .callout-key { font-size: 11px; padding: 1px 6px; }
 }
 
 /* ======================================================================
@@ -976,7 +1115,7 @@ button.btn.ghost:hover {
    ====================================================================== */
 
 @media (prefers-reduced-motion: reduce) {
-  .overlay::before, .overlay::after, .panel, h1 { animation: none !important; }
+  .overlay::before, .overlay::after, .panel, h1, .callout-badge svg, .callout-bar-fill { animation: none !important; }
   .boot-line { animation: none !important; clip-path: none !important; }
   .panel { opacity: 1; }
 }

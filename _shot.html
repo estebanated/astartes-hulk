@@ -31,6 +31,7 @@
     </div>
   </div>
   <div id="toast" class="toast"></div>
+  <div id="callout" class="callout" role="status" aria-live="polite" aria-hidden="true"></div>
 </div>
 
 <script>window.__shotErr=function(m){try{var p=document.createElement("pre");p.id="err";p.textContent=String(m);document.body.appendChild(p);}catch(e){}};window.addEventListener("error",function(e){window.__shotErr(e.message+" @"+e.lineno+":"+e.colno);});</script>
@@ -270,6 +271,18 @@
         g.player.y = pk.y;
         g.renderer.camX = g.player.x;
         g.renderer.camY = g.player.y;
+      }
+    }
+
+    if (q.callout) {
+      g.player.dashSpin = false;
+      g.player.owned.sword = false;
+      g.player.collect(new Pickup('sword', g.player.x, g.player.y), g);
+      if (UI.el && UI.el.toast) UI.el.toast.classList.remove('show');
+      const fill = document.querySelector('#callout .callout-bar-fill');
+      if (fill) {
+        fill.style.setProperty('animation', 'none', 'important');
+        fill.style.transform = 'scaleX(0.72)';
       }
     }
   } else UI.showTitle();

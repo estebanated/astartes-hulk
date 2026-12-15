@@ -958,7 +958,18 @@ class Player {
         this.owned.sword = true;
         this.dashSpin = true;
         this.setWeapon('sword');
-        g.toast('CHAIN SWORD REVVED  ·  SPINNING DASH');
+        if (typeof g.callout === 'function') {
+          const isPad = typeof PAD !== 'undefined' && PAD.mode === 'pad';
+          g.callout({
+            kicker: 'CHAINSWORD OVERDRIVE',
+            title: 'SPINNING DASH ACTIVE',
+            key: isPad ? 'A' : 'SHIFT',
+            detail: 'TO DASH — NOW UNLEASHES A 360° SPIN ATTACK',
+            duration: 4600,
+          });
+        } else {
+          g.toast('CHAIN SWORD REVVED  ·  SPINNING DASH');
+        }
         break;
       case 'bolter':
         if (!this.owned.bolter) {

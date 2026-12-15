@@ -86,8 +86,20 @@ const UI = {
       actions: document.getElementById('ovActions'),
       hint: document.getElementById('ovHint'),
       toast: document.getElementById('toast'),
+      callout: document.getElementById('callout'),
       damage: document.getElementById('damage'),
     };
+    if (!this.el.callout) {
+      const c = document.createElement('div');
+      c.id = 'callout';
+      c.className = 'callout';
+      c.setAttribute('role', 'status');
+      c.setAttribute('aria-live', 'polite');
+      c.setAttribute('aria-hidden', 'true');
+      const host = document.getElementById('stage') || document.body;
+      host.appendChild(c);
+      this.el.callout = c;
+    }
     this.primary = null;
     this.secondary = null;
     this.selectedLevel = 0;
@@ -242,6 +254,7 @@ const UI = {
 
   show(opts) {
     this.stopPadTest();
+    this.hideCallout();
     this.el.kicker.innerHTML = opts.kicker || '';
     this.el.title.className = opts.titleClass || '';
     this.el.title.innerHTML = opts.title || '';
@@ -272,6 +285,105 @@ const UI = {
     t.classList.add('show');
     clearTimeout(this._toastT);
     this._toastT = setTimeout(() => t.classList.remove('show'), 1400);
+  },
+
+  /**
+   * Show a noticeable, self-dismissing tactical callout banner outside the
+   * center combat zone (used for key powerups such as the spinning dash).
+   */
+  showCallout(opts) {
+    const c = this.el && this.el.callout;
+    if (!c) return;
+    const o = opts || {};
+    const dur = Math.max(50, o.duration != null ? o.duration : 4600);
+
+    const plate = document.createElement('div');
+    plate.className = 'callout-plate';
+
+    const inner = document.createElement('div');
+    inner.className = 'callout-inner';
+
+    const badge = document.createElement('div');
+    badge.className = 'callout-badge';
+    badge.setAttribute('aria-hidden', 'true');
+    badge.innerHTML =
+      '<svg viewBox="0 0 36 36" fill="none">' +
+        '<circle cx="18" cy="18" r="14" stroke="currentColor" stroke-width="1.6" stroke-dasharray="16 5 8 5"/>' +
+        '<path d="M18 3 L21.5 9.5 L18 8 L14.5 9.5 Z" fill="#ffe6b0"/>' +
+        '<path d="M33 18 L26.5 21.5 L28 18 L26.5 14.5 Z" fill="#ffe6b0"/>' +
+        '<path d="M18 33 L14.5 26.5 L18 28 L21.5 26.5 Z" fill="#ffe6b0"/>' +
+        '<path d="M3 18 L9.5 14.5 L8 18 L9.5 21.5 Z" fill="#ffe6b0"/>' +
+        '<circle cx="18" cy="18" r="4.2" fill="#ffe6b0" fill-opacity="0.9"/>' +
+      '</svg>';
+
+    const copy = document.createElement('div');
+    copy.className = 'callout-copy';
+
+    if (o.kicker) {
+      const kicker = document.createElement('div');
+      kicker.className = 'callout-kicker';
+      kicker.textContent = o.kicker;
+      copy.appendChild(kicker);
+    }
+
+    const title = document.createElement('div');
+    title.className = 'callout-title';
+    title.textContent = o.title || '';
+    copy.appendChild(title);
+
+    const msg = document.createElement('div');
+    msg.className = 'callout-msg';
+    if (o.key) {
+      const pre = document.createElement('span');
+      pre.textContent = 'PRESS';
+      const kbd = document.createElement('kbd');
+      kbd.className = 'callout-key';
+      kbd.textContent = o.key;
+      const detail = document.createElement('span');
+      detail.className = 'callout-detail';
+      detail.textContent = o.detail || '';
+      msg.appendChild(pre);
+      msg.appendChild(kbd);
+      msg.appendChild(detail);
+    } else {
+      const detail = document.createElement('span');
+      detail.className = 'callout-detail';
+      detail.textContent = o.detail || '';
+      msg.appendChild(detail);
+    }
+    copy.appendChild(msg);
+
+    inner.appendChild(badge);
+    inner.appendChild(copy);
+
+    const bar = document.createElement('div');
+    bar.className = 'callout-bar';
+    const fill = document.createElement('div');
+    fill.className = 'callout-bar-fill';
+    bar.appendChild(fill);
+
+    plate.appendChild(inner);
+    plate.appendChild(bar);
+
+    c.replaceChildren(plate);
+    c.style.setProperty('--callout-ms', dur + 'ms');
+    c.classList.remove('show');
+    void c.offsetWidth;
+    c.setAttribute('aria-hidden', 'false');
+    c.classList.add('show');
+
+    clearTimeout(this._calloutT);
+    this._calloutT = setTimeout(() => this.hideCallout(), dur);
+  },
+
+  /** Dismiss the tactical callout immediately and clear its timer. */
+  hideCallout() {
+    clearTimeout(this._calloutT);
+    this._calloutT = null;
+    if (this.el && this.el.callout) {
+      this.el.callout.classList.remove('show');
+      this.el.callout.setAttribute('aria-hidden', 'true');
+    }
   },
 
   damage() {

@@ -156,6 +156,7 @@ class Game {
     if (typeof PAD !== 'undefined' && this.player) PAD.aimAngle = this.player.aim;
     this.setState('play');
     UI.hide();
+    UI.hideCallout();
     const deckLabel = 'DECK ' + U.pad(index + 1, 2) + ' · ' + this.level.name;
     const objLabel = this.level.breach
       ? (this.level.objective === 'nests'
@@ -173,6 +174,7 @@ class Game {
 
   toTitle() {
     if (this._clearTimer) { clearTimeout(this._clearTimer); this._clearTimer = null; }
+    UI.hideCallout();
     SND.chainStop();
     SND.hush(false);
     SND.setMusicScene('title');
@@ -183,6 +185,7 @@ class Game {
   resume() {
     this.setState('play');
     UI.hide();
+    UI.hideCallout();
   }
 
   setState(s) {
@@ -732,6 +735,7 @@ class Game {
   shake(v) { this.fx.addShake(v); }
   flash(c, d) { this.fx.addFlash(c, d); }
   toast(msg) { UI.toast(msg); }
+  callout(opts) { UI.showCallout(opts); }
 
   /* ======================================================================
      Scoring
@@ -813,6 +817,7 @@ class Game {
   }
 
   onPlayerDown() {
+    UI.hideCallout();
     this.setState('dead');
     this.fx.targetTimeScale = 0.3;
     this.deathDelay = 1.5;
