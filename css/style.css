@@ -955,7 +955,7 @@ button.btn.ghost:hover {
 .callout {
   position: absolute;
   left: 50%;
-  bottom: 13.5%;
+  bottom: 11.5%;
   z-index: 25;
   width: max-content;
   max-width: min(720px, calc(100% - 48px));
@@ -985,7 +985,7 @@ button.btn.ghost:hover {
   display: flex;
   align-items: center;
   gap: 15px;
-  padding: 12px 22px 15px 18px;
+  padding: 13px 22px 13px 18px;
 }
 .callout-badge {
   flex: 0 0 44px;
@@ -1075,24 +1075,6 @@ button.btn.ghost:hover {
   border-radius: 3px;
   box-shadow: 0 2px 0 #5c3e0d, 0 0 12px rgba(244, 198, 96, 0.55);
 }
-.callout-bar {
-  position: absolute;
-  left: 13px;
-  right: 13px;
-  bottom: 3px;
-  height: 3px;
-  background: rgba(143, 230, 255, 0.16);
-  overflow: hidden;
-}
-.callout-bar-fill {
-  width: 100%;
-  height: 100%;
-  transform-origin: left center;
-  background: linear-gradient(90deg, #8fe6ff, #f6cf78);
-}
-.callout.show .callout-bar-fill {
-  animation: calloutDrain var(--callout-ms, 4600ms) linear forwards;
-}
 .callout--bolter {
   filter: drop-shadow(0 12px 28px rgba(0, 0, 0, 0.86)) drop-shadow(0 0 22px rgba(232, 72, 56, 0.36));
   --callout-art-glow: rgba(232, 72, 56, 0.24);
@@ -1107,9 +1089,6 @@ button.btn.ghost:hover {
 .callout--bolter .callout-kicker {
   color: #ff8b78;
   text-shadow: 0 0 10px rgba(255, 122, 102, 0.42);
-}
-.callout--bolter .callout-bar-fill {
-  background: linear-gradient(90deg, #ff6b57, #f6cf78);
 }
 .callout--melta {
   filter: drop-shadow(0 12px 28px rgba(0, 0, 0, 0.86)) drop-shadow(0 0 22px rgba(95, 208, 255, 0.42));
@@ -1129,9 +1108,6 @@ button.btn.ghost:hover {
 .callout--melta .callout-title {
   color: #e8fbff;
   text-shadow: 0 1px 10px rgba(78, 214, 255, 0.42);
-}
-.callout--melta .callout-bar-fill {
-  background: linear-gradient(90deg, #4ad2ff, #dff8ff);
 }
 .callout--flak {
   filter: drop-shadow(0 12px 28px rgba(0, 0, 0, 0.85)) drop-shadow(0 0 24px rgba(121, 216, 255, 0.48));
@@ -1156,9 +1132,6 @@ button.btn.ghost:hover {
   color: #e8f9ff;
   text-shadow: 0 1px 12px rgba(121, 216, 255, 0.5);
 }
-.callout--flak .callout-bar-fill {
-  background: linear-gradient(90deg, #56c8ff, #d4f4ff);
-}
 .callout--ammo {
   filter: drop-shadow(0 12px 28px rgba(0, 0, 0, 0.86)) drop-shadow(0 0 22px rgba(255, 196, 107, 0.36));
   --callout-art-glow: rgba(255, 196, 107, 0.24);
@@ -1174,13 +1147,6 @@ button.btn.ghost:hover {
   text-transform: none;
   color: #ffefc6;
   text-shadow: 0 1px 10px rgba(240, 176, 56, 0.42);
-}
-.callout--ammo .callout-bar-fill {
-  background: linear-gradient(90deg, #ffba49, #fff0be);
-}
-@keyframes calloutDrain {
-  from { transform: scaleX(1); }
-  to   { transform: scaleX(0); }
 }
 @keyframes calloutSpin {
   from { transform: rotate(0deg); }
@@ -1209,8 +1175,8 @@ button.btn.ghost:hover {
 @media (max-width: 700px) {
   .levels { grid-template-columns: 1fr; }
   .kicker { letter-spacing: 0.28em; }
-  .callout { bottom: 15%; max-width: calc(100% - 24px); }
-  .callout-inner { gap: 10px; padding: 9px 14px 12px 12px; }
+  .callout { bottom: 12.5%; max-width: calc(100% - 24px); }
+  .callout-inner { gap: 10px; padding: 10px 14px 10px 12px; }
   .callout-badge { flex: 0 0 34px; width: 34px; height: 34px; }
   .callout-badge svg { width: 22px; height: 22px; }
   .callout-weapon { width: 84px; height: 44px; padding: 4px 6px; }
@@ -1224,7 +1190,7 @@ button.btn.ghost:hover {
    ====================================================================== */
 
 @media (prefers-reduced-motion: reduce) {
-  .overlay::before, .overlay::after, .panel, h1, .callout-badge svg, .callout-bar-fill { animation: none !important; }
+  .overlay::before, .overlay::after, .panel, h1, .callout-badge svg { animation: none !important; }
   .boot-line { animation: none !important; clip-path: none !important; }
   .panel { opacity: 1; }
 }

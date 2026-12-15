@@ -394,14 +394,7 @@ const UI = {
     inner.appendChild(lead);
     inner.appendChild(copy);
 
-    const bar = document.createElement('div');
-    bar.className = 'callout-bar';
-    const fill = document.createElement('div');
-    fill.className = 'callout-bar-fill';
-    bar.appendChild(fill);
-
     plate.appendChild(inner);
-    plate.appendChild(bar);
 
     c.replaceChildren(plate);
     c.classList.remove('callout--bolter', 'callout--melta', 'callout--flak', 'callout--ammo');

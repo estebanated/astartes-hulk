@@ -1261,6 +1261,15 @@
     };
   }
 
+  function settledRect(el) {
+    if (!el) return null;
+    const prev = el.style.transition;
+    el.style.transition = 'none';
+    const r = el.getBoundingClientRect();
+    el.style.transition = prev;
+    return r;
+  }
+
   /** The chainsword crate turns on spinning dash and raises the self-dismissing callout. */
   async function pickupSpinTest() {
     const g = solo(0);
@@ -1282,14 +1291,14 @@
       const text = el ? el.textContent : '';
       const textMentionsSpin = /SPIN/i.test(text) && /DASH/i.test(text);
 
-      await new Promise((r) => setTimeout(r, 300));
-      const rect = el ? el.getBoundingClientRect() : null;
+      const rect = settledRect(el);
       const gameRect = document.getElementById('game').getBoundingClientRect();
       const midY = gameRect.top + gameRect.height * 0.5;
       const centerHalf = gameRect.height * (100 / 720);
       const sized = !!(rect && rect.width > 200 && rect.height > 50);
       const avoidsCenter = !!(rect && (rect.top > midY + centerHalf || rect.bottom < midY - centerHalf));
       const aboveHud = !!(rect && rect.bottom <= gameRect.bottom - gameRect.height * (68 / 720));
+      const noBar = !(el && el.querySelector('.callout-bar'));
 
       PAD.mode = 'pad';
       p.collect(new Pickup('sword', p.x, p.y), g);
@@ -1317,6 +1326,7 @@
         sized,
         avoidsCenter,
         aboveHud,
+        noBar,
         autoDismissed,
         reShown,
         clearedOnRestart,
@@ -1347,8 +1357,7 @@
         await new Promise((res) => { img.addEventListener('load', res, { once: true }); setTimeout(res, 200); });
       }
       const hasImg = !!(img && img.naturalWidth > 0);
-      await new Promise((r) => setTimeout(r, 300));
-      const rect = el ? el.getBoundingClientRect() : null;
+      const rect = settledRect(el);
       const gameRect = document.getElementById('game').getBoundingClientRect();
       const midY = gameRect.top + gameRect.height * 0.5;
       const centerHalf = gameRect.height * (100 / 720);
@@ -1412,8 +1421,7 @@
         await new Promise((res) => { img.addEventListener('load', res, { once: true }); setTimeout(res, 200); });
       }
       const hasImg = !!(img && img.naturalWidth > 0);
-      await new Promise((r) => setTimeout(r, 300));
-      const rect = el ? el.getBoundingClientRect() : null;
+      const rect = settledRect(el);
       const gameRect = document.getElementById('game').getBoundingClientRect();
       const midY = gameRect.top + gameRect.height * 0.5;
       const centerHalf = gameRect.height * (100 / 720);
@@ -1475,8 +1483,7 @@
       const ms = el ? el.style.getPropertyValue('--callout-ms') : '';
       const shorterDur = parseInt(ms, 10) > 0 && parseInt(ms, 10) < 4600;
 
-      await new Promise((r) => setTimeout(r, 300));
-      const rect = el ? el.getBoundingClientRect() : null;
+      const rect = settledRect(el);
       const gameRect = document.getElementById('game').getBoundingClientRect();
       const midY = gameRect.top + gameRect.height * 0.5;
       const centerHalf = gameRect.height * (100 / 720);
@@ -1541,8 +1548,7 @@
       const ms = el ? el.style.getPropertyValue('--callout-ms') : '';
       const shorterDur = parseInt(ms, 10) > 0 && parseInt(ms, 10) < 4600;
 
-      await new Promise((r) => setTimeout(r, 300));
-      const rect = el ? el.getBoundingClientRect() : null;
+      const rect = settledRect(el);
       const gameRect = document.getElementById('game').getBoundingClientRect();
       const midY = gameRect.top + gameRect.height * 0.5;
       const centerHalf = gameRect.height * (100 / 720);
@@ -3786,7 +3792,7 @@
         check('pickupSpin', pickupSpin.spin && pickupSpin.owned && pickupSpin.equipped &&
           pickupSpin.kbShown && pickupSpin.kbKey === 'SHIFT' && pickupSpin.padKey === 'A' &&
           pickupSpin.textMentionsSpin && pickupSpin.sized && pickupSpin.avoidsCenter &&
-          pickupSpin.aboveHud && pickupSpin.autoDismissed && pickupSpin.reShown &&
+          pickupSpin.aboveHud && pickupSpin.noBar && pickupSpin.autoDismissed && pickupSpin.reShown &&
           pickupSpin.clearedOnRestart);
         log.push({ pickupSpin });
 

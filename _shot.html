@@ -292,11 +292,6 @@
         g.player.collect(new Pickup('sword', g.player.x, g.player.y), g);
       }
       if (UI.el && UI.el.toast) UI.el.toast.classList.remove('show');
-      const fill = document.querySelector('#callout .callout-bar-fill');
-      if (fill) {
-        fill.style.setProperty('animation', 'none', 'important');
-        fill.style.transform = 'scaleX(0.72)';
-      }
     }
   } else UI.showTitle();
 
