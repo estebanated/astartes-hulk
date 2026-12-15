@@ -3224,7 +3224,7 @@ class Renderer {
 
     /* --------------------------------------------------------- boss bar */
     const boss = g.liveBoss();
-    if (boss) {
+    if (boss && g.bossBarVisible()) {
       const bw = 460, bh = 12;
       const bxx = (this.w - bw) / 2, byy = 58;
       ctx.fillStyle = 'rgba(6,8,12,0.72)';

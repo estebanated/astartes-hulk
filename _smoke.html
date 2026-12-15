@@ -3326,10 +3326,66 @@
     check('arena.deck5Exists', !!g.arena && !g.arenaLive && !!g.boss);
     if (!g.arena) return { ok: false };
 
-    g.player.invuln = 99;
-    g.player.x = (g.arena.x0 + g.arena.x1) / 2;
-    g.player.y = (g.arena.y0 + g.arena.y1) / 2;
-    g.updateArena(1 / 60);
+    const countBossBarRedPx = () => {
+      const c = U.makeCanvas(1280, 720);
+      const octx = c.getContext('2d');
+      const prevCtx = g.renderer.ctx;
+      try {
+        g.renderer.ctx = octx;
+        g.renderer.drawHUD(g);
+      } finally {
+        g.renderer.ctx = prevCtx;
+      }
+      const d = octx.getImageData(410, 58, 460, 12).data;
+      let redPx = 0;
+      for (let i = 0; i < d.length; i += 4) {
+        if (d[i + 3] > 180 && d[i] > 180 && d[i + 1] < 90 && d[i + 2] < 90) redPx++;
+      }
+      return redPx;
+    };
+
+    check('arena.barHiddenBeforeEntry', !g.bossBarVisible() && !g.boss.revealed);
+    check('arena.barDrawHiddenBeforeEntry', countBossBarRedPx() === 0);
+
+    // Seeing the player outside the boss room reveals the bar & triggers tyrantRoar once.
+    const origRoar = SND.tyrantRoar;
+    let roarCount = 0;
+    SND.tyrantRoar = function () { roarCount++; origRoar.apply(this, arguments); };
+    let sightBarShown = false, sightDrawPx = 0, noDoubleRoar = false, entryRoar = false;
+    try {
+      const b = g.boss;
+      b.birth = 0;
+      b.revealed = false;
+      const btx = (b.x / TILE) | 0, bty = (b.y / TILE) | 0;
+      const ptx = Math.max(1, ((g.arena.x0 / TILE) | 0) - 2);
+      for (let tx = Math.min(ptx, btx); tx <= Math.max(ptx, btx); tx++) {
+        g.setTile(tx, bty, T_FLOOR);
+      }
+      g.player.x = ptx * TILE + 16;
+      g.player.y = bty * TILE + 16;
+      b.y = bty * TILE + 16;
+      g.player.invuln = 99;
+      b.facing = Math.atan2(g.player.y - b.y, g.player.x - b.x);
+      b.update(1 / 60, g);
+      sightBarShown = !g.arenaLive && b.revealed && g.bossBarVisible() && roarCount === 1;
+      sightDrawPx = countBossBarRedPx();
+      b.update(1 / 60, g);
+      noDoubleRoar = roarCount === 1;
+
+      g.startLevel(4);
+      roarCount = 0;
+      g.player.invuln = 99;
+      g.player.x = (g.arena.x0 + g.arena.x1) / 2;
+      g.player.y = (g.arena.y0 + g.arena.y1) / 2;
+      g.updateArena(1 / 60);
+      entryRoar = roarCount === 1 && g.bossBarVisible() && g.boss.revealed;
+    } finally {
+      SND.tyrantRoar = origRoar;
+    }
+
+    check('arena.barOnSightAndRoar', sightBarShown && noDoubleRoar);
+    check('arena.barDrawOnSight', sightDrawPx > 500, sightDrawPx);
+    check('arena.barAndRoarOnEntry', entryRoar);
 
     const sealed = g.arenaLive === true && !!(g.boss && g.boss.lockedOn) && g.arenaIntro > 0;
     const lockedDoors = g.doors.filter((d) => d.locked);
@@ -3344,7 +3400,10 @@
     check('arena.lockedDoors', allShut, lockedDoors.length);
     check('arena.stayedLocked', stayedLocked);
     check('arena.introEnded', introEnded);
-    return { sealed, lockedCount: lockedDoors.length, stayedLocked, introEnded };
+    return {
+      sealed, lockedCount: lockedDoors.length, stayedLocked, introEnded,
+      sightBarShown, sightDrawPx, noDoubleRoar, entryRoar,
+    };
   }
 
   /** Warriors spit warp spines that chip 0.5 armor, obey i-frames, and stop on walls without chipping them. */

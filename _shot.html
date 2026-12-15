@@ -198,7 +198,7 @@
 
     if (q.boss) {
       const b = g.spawnXeno('tyrant', g.player.x + 150, g.player.y - 30, false);
-      if (b) { b.birth = 0; b.state = 'hunt'; b.hp = b.maxHp * 0.58; }
+      if (b) { b.birth = 0; b.state = 'hunt'; b.hp = b.maxHp * 0.58; b.revealed = true; }
     }
 
     // death-effect stills (dev only): #tyrantgib=1 / #marinegib=1

@@ -486,6 +486,12 @@ class Game {
 
   bossAlive() { return !!this.liveBoss(); }
 
+  /** True once the player enters the Tyrant's room or the Tyrant spots them & roars. */
+  bossBarVisible() {
+    const b = this.liveBoss();
+    return !!(b && (this.arenaLive || b.revealed));
+  }
+
   /* ======================================================================
      The boss pit
      ====================================================================== */
@@ -547,13 +553,17 @@ class Game {
       }
     }
 
-    if (this.boss) this.boss.lockedOn = true;
+    const alreadyRevealed = !!(this.boss && this.boss.revealed);
+    if (this.boss) {
+      this.boss.lockedOn = true;
+      this.boss.revealed = true;
+    }
 
     this.fx.hitStopNow(0.12);
     this.fx.addFlash('#c98cff', 0.5);
     this.fx.addShake(26);
     SND.hush(true);
-    SND.tyrantRoar();
+    if (!alreadyRevealed) SND.tyrantRoar();
     this.toast('THE PIT IS SEALED');
     if (sealed) SND.door(false);
   }

@@ -608,6 +608,7 @@ class Xeno {
     this.scanned = false;
     // boss / pouncer arena state
     this.lockedOn = false;      // the arena seal: it never loses the marine
+    this.revealed = false;      // boss health bar stays hidden until room entry or sight+roar
     this.pounceCd = d.pounce ? U.rand(d.pounce.cd[0], d.pounce.cd[1]) : U.rand(3, 6);
     this.pounceWind = 0;        // rearing back before the leap
     this.pounceAir = 0;         // ballistic flight
@@ -996,6 +997,12 @@ class Xeno {
       this.lostTimer = 0;
       this.mood = 1;
     } else if (this.canSee(g)) {
+      if (this.def.boss && !this.revealed) {
+        this.revealed = true;
+        this.scanned = true;
+        SND.tyrantRoar();
+        g.shake(14);
+      }
       if (this.state !== 'hunt') this.alert(g, p.x, p.y, true);
       this.target.x = p.x; this.target.y = p.y;
       this.seenAt = g.time;
