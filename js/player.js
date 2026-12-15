@@ -1011,7 +1011,22 @@ class Player {
           this.meltaMag = PLAYER.meltaMagSize;
           this.meltaReserve += PLAYER.meltaReserveStart;
           this.setWeapon('melta');
-          g.toast('MELTAGUN ACQUIRED  ·  POINT-BLANK HEAT  ·  3 SWAP');
+          if (typeof g.callout === 'function') {
+            const isPad = typeof PAD !== 'undefined' && PAD.mode === 'pad';
+            const img = (typeof window !== 'undefined' && window.UI_ASSETS && window.UI_ASSETS.melta) || '';
+            g.callout({
+              tone: 'melta',
+              image: img,
+              kicker: 'THERMAL ORDNANCE',
+              title: 'MELTAGUN ACQUIRED',
+              parts: isPad
+                ? ['MELTS XENOS & WALLS CLOSE-UP ·', { key: 'B / D-PAD' }, 'SWAP']
+                : ['MELTS XENOS & WALLS CLOSE-UP ·', { key: '3' }, 'EQUIP ·', { key: '1/2/3' }, 'SWAP'],
+              duration: 4600,
+            });
+          } else {
+            g.toast('MELTAGUN ACQUIRED  ·  POINT-BLANK HEAT  ·  3 SWAP');
+          }
         } else {
           this.meltaReserve += 2;
           g.toast('+2 MELTA CHARGES');

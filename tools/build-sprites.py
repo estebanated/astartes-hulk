@@ -46,6 +46,7 @@ MARINE_INB_MELEE_DEAD = "marine_inbetweens_melee_dead.jpg"
 MARINE_INB_FIREARMS = "marine_inbetweens_firearms.jpg"
 UI_CREST_SOURCE = "ui_crest.jpg"
 UI_BOLTER_SOURCE = "ui_bolter.jpg"
+UI_MELTA_SOURCE = "ui_melta.jpg"
 MARINE_INB_OVERRIDES = {}
 ENEMY_CORPSE_SPECS = [
     ("gaunt",      56,  36),
@@ -1524,6 +1525,14 @@ def build():
         ui_asset_lines.append(f'  "bolter": "data:image/png;base64,{bb64}",')
         ui_meta_lines.append(f'  "bolter": {{ width: {bw}, height: {bh} }},')
         ui_extra_outputs.append(("bolter", bpng, brows, bw, bh))
+
+    melta_path = os.path.join(ROOT, "tools", "sprite-sources", UI_MELTA_SOURCE)
+    if os.path.exists(melta_path):
+        mpng, mrows, mw, mh = compile_ui_weapon(melta_path, key_color="magenta")
+        mb64 = base64.b64encode(mpng).decode("ascii")
+        ui_asset_lines.append(f'  "melta": "data:image/png;base64,{mb64}",')
+        ui_meta_lines.append(f'  "melta": {{ width: {mw}, height: {mh} }},')
+        ui_extra_outputs.append(("melta", mpng, mrows, mw, mh))
 
     asset_lines = "\n".join(f'  "{k}": "data:image/png;base64,{d}",' for k, _, _, d, _ in assets)
     meta_lines = "\n".join(

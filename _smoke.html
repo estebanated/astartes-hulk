@@ -1392,6 +1392,71 @@
     }
   }
 
+  /** First meltagun pickup raises the melta overlay with art and controls; refills toast only. */
+  async function pickupMeltaTest() {
+    const g = solo(0);
+    const p = g.player;
+    const prevPadMode = PAD.mode;
+    try {
+      PAD.mode = 'kb';
+      p.owned.melta = false;
+      p.weapon = 'sword';
+      UI.hideCallout();
+      p.collect(new Pickup('melta', p.x, p.y), g);
+
+      const el = document.getElementById('callout');
+      const kbShown = !!(el && el.classList.contains('show') && el.classList.contains('callout--melta'));
+      const kbKeys = el ? [].map.call(el.querySelectorAll('.callout-key'), (k) => k.textContent) : [];
+      const img = el ? el.querySelector('img.callout-weapon-img') : null;
+      if (img && !img.complete) {
+        await new Promise((res) => { img.addEventListener('load', res, { once: true }); setTimeout(res, 200); });
+      }
+      const hasImg = !!(img && img.naturalWidth > 0);
+      await new Promise((r) => setTimeout(r, 300));
+      const rect = el ? el.getBoundingClientRect() : null;
+      const gameRect = document.getElementById('game').getBoundingClientRect();
+      const midY = gameRect.top + gameRect.height * 0.5;
+      const centerHalf = gameRect.height * (100 / 720);
+      const avoidsCenter = !!(rect && (rect.top > midY + centerHalf || rect.bottom < midY - centerHalf));
+      const aboveHud = !!(rect && rect.bottom <= gameRect.bottom - gameRect.height * (68 / 720));
+
+      UI.hideCallout();
+      p.collect(new Pickup('melta', p.x, p.y), g);
+      const refillNoCallout = !!(el && !el.classList.contains('show'));
+
+      PAD.mode = 'pad';
+      p.owned.melta = false;
+      p.collect(new Pickup('melta', p.x, p.y), g);
+      const padKeys = el ? [].map.call(el.querySelectorAll('.callout-key'), (k) => k.textContent) : [];
+      PAD.mode = prevPadMode;
+
+      UI.showCallout({ tone: 'melta', kicker: 'TEST', title: 'TEST', parts: ['PRESS ', { key: '3' }], duration: 60 });
+      await new Promise((r) => setTimeout(r, 150));
+      const autoDismissed = !!(el && !el.classList.contains('show'));
+
+      p.owned.melta = false;
+      p.collect(new Pickup('melta', p.x, p.y), g);
+      g.startLevel(0);
+      const clearedOnRestart = !!(el && !el.classList.contains('show'));
+
+      return {
+        owned: p.owned.melta,
+        kbShown,
+        hasImg,
+        kbKeys,
+        padKeys,
+        avoidsCenter,
+        aboveHud,
+        refillNoCallout,
+        autoDismissed,
+        clearedOnRestart,
+      };
+    } finally {
+      PAD.mode = prevPadMode;
+      UI.hideCallout();
+    }
+  }
+
   /** Kills in reach stain the armour through four stages; flak scrubs it. */
   function bloodTest() {
     const g = solo(0);
@@ -3022,6 +3087,19 @@
         uiBolterEntry.img.naturalWidth + 'x' + uiBolterEntry.img.naturalHeight);
     }
 
+    const hasUiMelta = !!(typeof window.UI_ASSETS === 'object' && window.UI_ASSETS && window.UI_ASSETS.melta);
+    const uiMeltaMeta = (typeof window.UI_META === 'object' && window.UI_META) ? window.UI_META.melta : null;
+    const uiMeltaEntry = g.renderer.uiAssets && g.renderer.uiAssets.melta;
+    check('ui.melta.asset', hasUiMelta);
+    check('ui.melta.meta', !!(uiMeltaMeta && uiMeltaMeta.width > 0 && uiMeltaMeta.height > 0));
+    check('ui.melta.ready', !!(uiMeltaEntry && uiMeltaEntry.ready));
+    if (uiMeltaMeta && uiMeltaEntry && uiMeltaEntry.ready) {
+      check('ui.melta.natSize',
+        uiMeltaEntry.img.naturalWidth === uiMeltaMeta.width &&
+        uiMeltaEntry.img.naturalHeight === uiMeltaMeta.height,
+        uiMeltaEntry.img.naturalWidth + 'x' + uiMeltaEntry.img.naturalHeight);
+    }
+
     return { keys, dims, marineDraws, marineMinPx, xenoDraws, corpseDraws, marineDeadDraws, crestPx };
   }
 
@@ -3579,6 +3657,14 @@
           pickupBolter.avoidsCenter && pickupBolter.aboveHud &&
           pickupBolter.refillNoCallout && pickupBolter.autoDismissed && pickupBolter.clearedOnRestart);
         log.push({ pickupBolter });
+
+        const pickupMelta = await pickupMeltaTest();
+        check('pickupMelta', pickupMelta.kbShown && pickupMelta.hasImg &&
+          pickupMelta.kbKeys.join(',') === '3,1/2/3' &&
+          pickupMelta.padKeys.join(',') === 'B / D-PAD' &&
+          pickupMelta.avoidsCenter && pickupMelta.aboveHud &&
+          pickupMelta.refillNoCallout && pickupMelta.autoDismissed && pickupMelta.clearedOnRestart);
+        log.push({ pickupMelta });
 
         const blood = bloodTest();
         check('blood', blood.farPoints === 0 && blood.stageCount === 3 && blood.drenched &&

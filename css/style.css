@@ -1110,6 +1110,28 @@ button.btn.ghost:hover {
 .callout--bolter .callout-bar-fill {
   background: linear-gradient(90deg, #ff6b57, #f6cf78);
 }
+.callout--melta {
+  filter: drop-shadow(0 12px 28px rgba(0, 0, 0, 0.86)) drop-shadow(0 0 22px rgba(95, 208, 255, 0.42));
+  --callout-art-glow: rgba(95, 208, 255, 0.28);
+  --callout-art-border: rgba(126, 232, 255, 0.58);
+}
+.callout--melta .callout-plate {
+  background: linear-gradient(135deg, #b8f7ff 0%, #4ed6ff 38%, #8ea2bc 72%, #dff8ff 100%);
+}
+.callout--melta .callout-inner {
+  background: linear-gradient(180deg, rgba(11, 23, 36, 0.96) 0%, rgba(6, 10, 16, 0.97) 100%);
+}
+.callout--melta .callout-kicker {
+  color: #7ee8ff;
+  text-shadow: 0 0 10px rgba(126, 232, 255, 0.45);
+}
+.callout--melta .callout-title {
+  color: #e8fbff;
+  text-shadow: 0 1px 10px rgba(78, 214, 255, 0.42);
+}
+.callout--melta .callout-bar-fill {
+  background: linear-gradient(90deg, #4ad2ff, #dff8ff);
+}
 @keyframes calloutDrain {
   from { transform: scaleX(1); }
   to   { transform: scaleX(0); }

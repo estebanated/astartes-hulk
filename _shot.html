@@ -278,6 +278,9 @@
       if (q.callout === 'bolter') {
         g.player.owned.bolter = false;
         g.player.collect(new Pickup('bolter', g.player.x, g.player.y), g);
+      } else if (q.callout === 'melta') {
+        g.player.owned.melta = false;
+        g.player.collect(new Pickup('melta', g.player.x, g.player.y), g);
       } else {
         g.player.dashSpin = false;
         g.player.owned.sword = false;
