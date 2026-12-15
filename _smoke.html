@@ -1508,6 +1508,17 @@
     }
   }
 
+  /** Top-of-screen yellow toast overlay stays suppressed even when callers invoke toast(). */
+  function toastDisabledTest() {
+    const g = solo(0);
+    const t = document.getElementById('toast');
+    g.toast('TEST GAME TOAST');
+    UI.toast('TEST UI TOAST');
+    const noShow = !!(t && !t.classList.contains('show'));
+    const hidden = !!(t && getComputedStyle(t).display === 'none');
+    return { noShow, hidden };
+  }
+
   /** Ammo pickup raises the 25mm rounds overlay with stacked clips art and shorter duration. */
   async function pickupAmmoTest() {
     const g = solo(0);
@@ -1560,6 +1571,17 @@
     } finally {
       UI.hideCallout();
     }
+  }
+
+  /** Top-of-screen yellow toast overlay stays suppressed even when callers invoke toast(). */
+  function toastDisabledTest() {
+    const g = solo(0);
+    const t = document.getElementById('toast');
+    g.toast('TEST GAME TOAST');
+    UI.toast('TEST UI TOAST');
+    const noShow = !!(t && !t.classList.contains('show'));
+    const hidden = !!(t && getComputedStyle(t).display === 'none');
+    return { noShow, hidden };
   }
 
   /** Kills in reach stain the armour through four stages; flak scrubs it. */
@@ -3797,6 +3819,10 @@
           pickupAmmo.avoidsCenter && pickupAmmo.aboveHud &&
           pickupAmmo.autoDismissed && pickupAmmo.clearedOnRestart);
         log.push({ pickupAmmo });
+
+        const toastDisabled = toastDisabledTest();
+        check('toastDisabled', toastDisabled.noShow && toastDisabled.hidden);
+        log.push({ toastDisabled });
 
         const blood = bloodTest();
         check('blood', blood.farPoints === 0 && blood.stageCount === 3 && blood.drenched &&

@@ -279,12 +279,12 @@ const UI = {
     }
   },
 
-  toast(msg) {
-    const t = this.el.toast;
-    t.textContent = msg;
-    t.classList.add('show');
+  toast() {
     clearTimeout(this._toastT);
-    this._toastT = setTimeout(() => t.classList.remove('show'), 1400);
+    this._toastT = null;
+    if (this.el && this.el.toast) {
+      this.el.toast.classList.remove('show');
+    }
   },
 
   /**
