@@ -957,7 +957,7 @@ button.btn.ghost:hover {
   bottom: 13.5%;
   z-index: 25;
   width: max-content;
-  max-width: min(640px, calc(100% - 48px));
+  max-width: min(720px, calc(100% - 48px));
   pointer-events: none;
   user-select: none;
   opacity: 0;
@@ -1005,6 +1005,28 @@ button.btn.ghost:hover {
 }
 .callout.show .callout-badge svg {
   animation: calloutSpin 6s linear infinite;
+}
+.callout-weapon {
+  flex: 0 0 auto;
+  width: 118px;
+  height: 60px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 5px 8px;
+  border-radius: 3px;
+  background: radial-gradient(ellipse at center, var(--callout-art-glow, rgba(126, 224, 255, 0.22)) 0%, rgba(5, 8, 12, 0.86) 76%);
+  border: 1px solid var(--callout-art-border, rgba(143, 230, 255, 0.45));
+  box-shadow: inset 0 0 14px rgba(0, 0, 0, 0.72);
+}
+.callout-weapon-img {
+  max-width: 100%;
+  max-height: 100%;
+  width: auto;
+  height: auto;
+  object-fit: contain;
+  display: block;
+  filter: drop-shadow(0 2px 6px rgba(0, 0, 0, 0.85));
 }
 .callout-copy {
   display: flex;
@@ -1070,6 +1092,24 @@ button.btn.ghost:hover {
 .callout.show .callout-bar-fill {
   animation: calloutDrain var(--callout-ms, 4600ms) linear forwards;
 }
+.callout--bolter {
+  filter: drop-shadow(0 12px 28px rgba(0, 0, 0, 0.86)) drop-shadow(0 0 22px rgba(232, 72, 56, 0.36));
+  --callout-art-glow: rgba(232, 72, 56, 0.24);
+  --callout-art-border: rgba(240, 185, 92, 0.52);
+}
+.callout--bolter .callout-plate {
+  background: linear-gradient(135deg, #ff705e 0%, #f0c96a 44%, #c92622 76%, #ffe6ad 100%);
+}
+.callout--bolter .callout-inner {
+  background: linear-gradient(180deg, rgba(28, 15, 16, 0.96) 0%, rgba(9, 8, 11, 0.97) 100%);
+}
+.callout--bolter .callout-kicker {
+  color: #ff8b78;
+  text-shadow: 0 0 10px rgba(255, 122, 102, 0.42);
+}
+.callout--bolter .callout-bar-fill {
+  background: linear-gradient(90deg, #ff6b57, #f6cf78);
+}
 @keyframes calloutDrain {
   from { transform: scaleX(1); }
   to   { transform: scaleX(0); }
@@ -1105,6 +1145,7 @@ button.btn.ghost:hover {
   .callout-inner { gap: 10px; padding: 9px 14px 12px 12px; }
   .callout-badge { flex: 0 0 34px; width: 34px; height: 34px; }
   .callout-badge svg { width: 22px; height: 22px; }
+  .callout-weapon { width: 84px; height: 44px; padding: 4px 6px; }
   .callout-title { font-size: 15px; }
   .callout-msg { font-size: 11px; gap: 4px; }
   .callout-key { font-size: 11px; padding: 1px 6px; }

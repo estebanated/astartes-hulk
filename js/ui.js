@@ -303,18 +303,30 @@ const UI = {
     const inner = document.createElement('div');
     inner.className = 'callout-inner';
 
-    const badge = document.createElement('div');
-    badge.className = 'callout-badge';
-    badge.setAttribute('aria-hidden', 'true');
-    badge.innerHTML =
-      '<svg viewBox="0 0 36 36" fill="none">' +
-        '<circle cx="18" cy="18" r="14" stroke="currentColor" stroke-width="1.6" stroke-dasharray="16 5 8 5"/>' +
-        '<path d="M18 3 L21.5 9.5 L18 8 L14.5 9.5 Z" fill="#ffe6b0"/>' +
-        '<path d="M33 18 L26.5 21.5 L28 18 L26.5 14.5 Z" fill="#ffe6b0"/>' +
-        '<path d="M18 33 L14.5 26.5 L18 28 L21.5 26.5 Z" fill="#ffe6b0"/>' +
-        '<path d="M3 18 L9.5 14.5 L8 18 L9.5 21.5 Z" fill="#ffe6b0"/>' +
-        '<circle cx="18" cy="18" r="4.2" fill="#ffe6b0" fill-opacity="0.9"/>' +
-      '</svg>';
+    let lead;
+    if (o.image) {
+      lead = document.createElement('div');
+      lead.className = 'callout-weapon';
+      const img = document.createElement('img');
+      img.className = 'callout-weapon-img';
+      img.src = o.image;
+      img.alt = '';
+      img.draggable = false;
+      lead.appendChild(img);
+    } else {
+      lead = document.createElement('div');
+      lead.className = 'callout-badge';
+      lead.setAttribute('aria-hidden', 'true');
+      lead.innerHTML =
+        '<svg viewBox="0 0 36 36" fill="none">' +
+          '<circle cx="18" cy="18" r="14" stroke="currentColor" stroke-width="1.6" stroke-dasharray="16 5 8 5"/>' +
+          '<path d="M18 3 L21.5 9.5 L18 8 L14.5 9.5 Z" fill="#ffe6b0"/>' +
+          '<path d="M33 18 L26.5 21.5 L28 18 L26.5 14.5 Z" fill="#ffe6b0"/>' +
+          '<path d="M18 33 L14.5 26.5 L18 28 L21.5 26.5 Z" fill="#ffe6b0"/>' +
+          '<path d="M3 18 L9.5 14.5 L8 18 L9.5 21.5 Z" fill="#ffe6b0"/>' +
+          '<circle cx="18" cy="18" r="4.2" fill="#ffe6b0" fill-opacity="0.9"/>' +
+        '</svg>';
+    }
 
     const copy = document.createElement('div');
     copy.className = 'callout-copy';
@@ -333,7 +345,21 @@ const UI = {
 
     const msg = document.createElement('div');
     msg.className = 'callout-msg';
-    if (o.key) {
+    if (Array.isArray(o.parts)) {
+      for (let i = 0; i < o.parts.length; i++) {
+        const part = o.parts[i];
+        if (part && typeof part === 'object' && part.key != null) {
+          const kbd = document.createElement('kbd');
+          kbd.className = 'callout-key';
+          kbd.textContent = part.key;
+          msg.appendChild(kbd);
+        } else if (part != null) {
+          const span = document.createElement('span');
+          span.textContent = String(part);
+          msg.appendChild(span);
+        }
+      }
+    } else if (o.key) {
       const pre = document.createElement('span');
       pre.textContent = 'PRESS';
       const kbd = document.createElement('kbd');
@@ -353,7 +379,7 @@ const UI = {
     }
     copy.appendChild(msg);
 
-    inner.appendChild(badge);
+    inner.appendChild(lead);
     inner.appendChild(copy);
 
     const bar = document.createElement('div');
@@ -366,6 +392,8 @@ const UI = {
     plate.appendChild(bar);
 
     c.replaceChildren(plate);
+    c.classList.remove('callout--bolter', 'callout--melta');
+    if (o.tone) c.classList.add('callout--' + o.tone);
     c.style.setProperty('--callout-ms', dur + 'ms');
     c.classList.remove('show');
     void c.offsetWidth;

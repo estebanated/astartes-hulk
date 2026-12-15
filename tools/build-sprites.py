@@ -45,6 +45,7 @@ MARINE_DEAD_SOURCE = "marine_style_b_dead_sheet.jpg"
 MARINE_INB_MELEE_DEAD = "marine_inbetweens_melee_dead.jpg"
 MARINE_INB_FIREARMS = "marine_inbetweens_firearms.jpg"
 UI_CREST_SOURCE = "ui_crest.jpg"
+UI_BOLTER_SOURCE = "ui_bolter.jpg"
 MARINE_INB_OVERRIDES = {}
 ENEMY_CORPSE_SPECS = [
     ("gaunt",      56,  36),
@@ -1228,6 +1229,162 @@ def compile_ui_crest(src_path, max_w=384, max_h=120):
     return png_bytes, out_rows, out_w, out_h
 
 
+def compile_ui_weapon(src_path, key_color="green", max_w=220, max_h=112):
+    """Compile a green- or magenta-keyed weapon icon into a despilled RGBA PNG."""
+    w, h, raw = decode_rgb(src_path)
+    n = w * h
+    bg = bytearray(n)
+    q = deque()
+
+    def key_score(idx):
+        p = idx * 3
+        r, g, b = raw[p], raw[p + 1], raw[p + 2]
+        if key_color == "green":
+            return g - max(r, b)
+        return min(r, b) - g
+
+    for y in range(h):
+        row = y * w
+        for x in range(w):
+            idx = row + x
+            sc = key_score(idx)
+            if x == 0 or x == w - 1 or y == 0 or y == h - 1:
+                if not bg[idx] and sc >= 58:
+                    bg[idx] = 1
+                    q.append((x, y))
+            elif sc >= 95:
+                bg[idx] = 1
+                q.append((x, y))
+
+    while q:
+        x, y = q.popleft()
+        if x > 0 and not bg[y * w + (x - 1)] and key_score(y * w + (x - 1)) >= 58:
+            bg[y * w + (x - 1)] = 1
+            q.append((x - 1, y))
+        if x + 1 < w and not bg[y * w + (x + 1)] and key_score(y * w + (x + 1)) >= 58:
+            bg[y * w + (x + 1)] = 1
+            q.append((x + 1, y))
+        if y > 0 and not bg[(y - 1) * w + x] and key_score((y - 1) * w + x) >= 58:
+            bg[(y - 1) * w + x] = 1
+            q.append((x, y - 1))
+        if y + 1 < h and not bg[(y + 1) * w + x] and key_score((y + 1) * w + x) >= 58:
+            bg[(y + 1) * w + x] = 1
+            q.append((x, y + 1))
+
+    rgba = bytearray(n * 4)
+    for idx in range(n):
+        if bg[idx]:
+            continue
+        p = idx * 3
+        r, g, b = raw[p], raw[p + 1], raw[p + 2]
+        sc = key_score(idx)
+        y = idx // w
+        x = idx - y * w
+        near_bg = (
+            (x > 0 and bg[idx - 1]) or (x + 1 < w and bg[idx + 1]) or
+            (y > 0 and bg[idx - w]) or (y + 1 < h and bg[idx + w])
+        )
+        if near_bg or sc > 14:
+            t = max(0.0, min(1.0, 1.0 - (sc - 6) / 145.0))
+            if t <= 0.04:
+                continue
+            bg_frac = 1.0 - t
+            if key_color == "green":
+                ur = int(max(0.0, min(255.0, r / t)))
+                ug = int(max(0.0, min(255.0, (g - bg_frac * 255.0) / t)))
+                ub = int(max(0.0, min(255.0, b / t)))
+                if ug > max(ur, ub):
+                    ug = max(ur, ub)
+            else:
+                ur = int(max(0.0, min(255.0, (r - bg_frac * 255.0) / t)))
+                ug = int(max(0.0, min(255.0, g / t)))
+                ub = int(max(0.0, min(255.0, (b - bg_frac * 255.0) / t)))
+                # Preserve ice-cyan (b >= g and r low); suppress pink/magenta halo.
+                if ur > ug + 18 and ub > ug + 18:
+                    clamp = max(ug, min(ur, ub) - 18)
+                    ur = min(ur, clamp)
+                    ub = min(ub, clamp)
+                elif near_bg and ur < 40 and ug < 40 and ub > ug + 4:
+                    ub = ug
+            a = int(round(t * 255))
+            o = idx * 4
+            rgba[o], rgba[o + 1], rgba[o + 2], rgba[o + 3] = ur, ug, ub, a
+        else:
+            o = idx * 4
+            rgba[o], rgba[o + 1], rgba[o + 2], rgba[o + 3] = r, g, b, 255
+
+    min_x, min_y, max_x, max_y = w, h, -1, -1
+    for y in range(h):
+        row4 = y * w * 4
+        for x in range(w):
+            if rgba[row4 + x * 4 + 3] > 8:
+                if x < min_x:
+                    min_x = x
+                if x > max_x:
+                    max_x = x
+                if y < min_y:
+                    min_y = y
+                if y > max_y:
+                    max_y = y
+    if max_x < min_x:
+        raise RuntimeError(f"compile_ui_weapon({src_path}): empty foreground")
+
+    min_x = max(0, min_x - 3)
+    min_y = max(0, min_y - 3)
+    max_x = min(w - 1, max_x + 3)
+    max_y = min(h - 1, max_y + 3)
+    cw = max_x - min_x + 1
+    ch = max_y - min_y + 1
+
+    scale = min(max_w / cw, max_h / ch, 1.0)
+    out_w = max(1, int(round(cw * scale)))
+    out_h = max(1, int(round(ch * scale)))
+    out_rows = [[(0, 0, 0, 0) for _ in range(out_w)] for _ in range(out_h)]
+
+    for dy in range(out_h):
+        sy0 = min_y + (dy * ch) / out_h
+        sy1 = min_y + ((dy + 1) * ch) / out_h
+        iy0 = max(min_y, int(math.floor(sy0)))
+        iy1 = min(max_y + 1, int(math.ceil(sy1)))
+        for dx in range(out_w):
+            sx0 = min_x + (dx * cw) / out_w
+            sx1 = min_x + ((dx + 1) * cw) / out_w
+            ix0 = max(min_x, int(math.floor(sx0)))
+            ix1 = min(max_x + 1, int(math.ceil(sx1)))
+            wt_sum = 0.0
+            pr = pg = pb = pa = 0.0
+            for sy in range(iy0, iy1):
+                wy = min(sy + 1.0, sy1) - max(float(sy), sy0)
+                if wy <= 0.0:
+                    continue
+                row4 = sy * w * 4
+                for sx in range(ix0, ix1):
+                    wx = min(sx + 1.0, sx1) - max(float(sx), sx0)
+                    if wx <= 0.0:
+                        continue
+                    wt = wx * wy
+                    o = row4 + sx * 4
+                    a = rgba[o + 3] / 255.0
+                    wt_sum += wt
+                    pa += a * wt
+                    if a > 0.0:
+                        pr += rgba[o] * a * wt
+                        pg += rgba[o + 1] * a * wt
+                        pb += rgba[o + 2] * a * wt
+            if wt_sum > 0.0 and pa > 0.0:
+                alpha_f = min(1.0, pa / wt_sum)
+                a_byte = int(round(alpha_f * 255))
+                if a_byte >= 2:
+                    out_rows[dy][dx] = (
+                        int(round(min(255.0, pr / pa))),
+                        int(round(min(255.0, pg / pa))),
+                        int(round(min(255.0, pb / pa))),
+                        a_byte,
+                    )
+
+    return encode_png(out_w, out_h, out_rows), out_rows, out_w, out_h
+
+
 def build():
     if not os.path.exists(SRC_IMG):
         sys.exit(f"missing source image: {SRC_IMG}")
@@ -1359,6 +1516,15 @@ def build():
         ui_meta_lines.append(f'  "crest": {{ width: {cw}, height: {ch} }},')
         crest_output = (cpng, crows, cw, ch)
 
+    ui_extra_outputs = []
+    bolter_path = os.path.join(ROOT, "tools", "sprite-sources", UI_BOLTER_SOURCE)
+    if os.path.exists(bolter_path):
+        bpng, brows, bw, bh = compile_ui_weapon(bolter_path, key_color="green")
+        bb64 = base64.b64encode(bpng).decode("ascii")
+        ui_asset_lines.append(f'  "bolter": "data:image/png;base64,{bb64}",')
+        ui_meta_lines.append(f'  "bolter": {{ width: {bw}, height: {bh} }},')
+        ui_extra_outputs.append(("bolter", bpng, brows, bw, bh))
+
     asset_lines = "\n".join(f'  "{k}": "data:image/png;base64,{d}",' for k, _, _, d, _ in assets)
     meta_lines = "\n".join(
         f"""  "{k}": {{
@@ -1405,7 +1571,7 @@ window.UI_META = {{
 {ui_meta_str}
 }};
 """
-    return png_bytes, sheet, sheet_w, sheet_h, js_body, variant_outputs, enemy_outputs, corpse_outputs, dead_marine_output, crest_output
+    return png_bytes, sheet, sheet_w, sheet_h, js_body, variant_outputs, enemy_outputs, corpse_outputs, dead_marine_output, crest_output, ui_extra_outputs
 
 
 def write_preview(sheet, sw, sh, cell_size=CELL, out_path=OUT_PREVIEW):
@@ -1438,7 +1604,7 @@ def main():
     ap.add_argument("--check", action="store_true", help="fail if js/sprite-assets.js is out of date")
     args = ap.parse_args()
 
-    png_bytes, sheet, sw, sh, js_body, variant_outputs, enemy_outputs, corpse_outputs, dead_marine_output, crest_output = build()
+    png_bytes, sheet, sw, sh, js_body, variant_outputs, enemy_outputs, corpse_outputs, dead_marine_output, crest_output, ui_extra_outputs = build()
 
     if args.check:
         cur = open(OUT_JS).read() if os.path.exists(OUT_JS) else ""
@@ -1511,6 +1677,25 @@ def main():
         with open(os.path.join(ART_DIR, "ui_crest_preview.png"), "wb") as f:
             f.write(encode_png(pw, ph, prev))
         print(f"  ui_crest: {cw}x{ch} ({len(cpng)/1024:.1f} KiB PNG)")
+    for ukey, upng, urows, uw, uh in ui_extra_outputs:
+        with open(os.path.join(ART_DIR, f"ui_{ukey}.png"), "wb") as f:
+            f.write(upng)
+        pw = uw * 2 + 24
+        ph = uh * 2 + uh + 30
+        prev = [[(13, 16, 22, 255) for _ in range(pw)] for _ in range(ph)]
+        for y in range(uh):
+            for x in range(uw):
+                r, g, b, a = urows[y][x]
+                if a > 0:
+                    af = a / 255.0
+                    bg = (13, 16, 22)
+                    c = (int(r * af + bg[0] * (1 - af)), int(g * af + bg[1] * (1 - af)), int(b * af + bg[2] * (1 - af)), 255)
+                    prev[10 + y][12 + x] = c
+                    oy, ox = 20 + uh + y * 2, 12 + x * 2
+                    prev[oy][ox] = prev[oy][ox + 1] = prev[oy + 1][ox] = prev[oy + 1][ox + 1] = c
+        with open(os.path.join(ART_DIR, f"ui_{ukey}_preview.png"), "wb") as f:
+            f.write(encode_png(pw, ph, prev))
+        print(f"  ui_{ukey}: {uw}x{uh} ({len(upng)/1024:.1f} KiB PNG)")
     print(f"wrote {os.path.relpath(OUT_JS, ROOT)} ({sw}x{sh} PNG -> {len(png_bytes)/1024:.1f} KiB, {len(js_body)/1024:.1f} KiB JS)")
 
 

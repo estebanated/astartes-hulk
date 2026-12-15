@@ -1327,6 +1327,71 @@
     }
   }
 
+  /** First boltgun pickup raises the bolter overlay with art and controls; refills toast only. */
+  async function pickupBolterTest() {
+    const g = solo(0);
+    const p = g.player;
+    const prevPadMode = PAD.mode;
+    try {
+      PAD.mode = 'kb';
+      p.owned.bolter = false;
+      p.weapon = 'sword';
+      UI.hideCallout();
+      p.collect(new Pickup('bolter', p.x, p.y), g);
+
+      const el = document.getElementById('callout');
+      const kbShown = !!(el && el.classList.contains('show') && el.classList.contains('callout--bolter'));
+      const kbKeys = el ? [].map.call(el.querySelectorAll('.callout-key'), (k) => k.textContent) : [];
+      const img = el ? el.querySelector('img.callout-weapon-img') : null;
+      if (img && !img.complete) {
+        await new Promise((res) => { img.addEventListener('load', res, { once: true }); setTimeout(res, 200); });
+      }
+      const hasImg = !!(img && img.naturalWidth > 0);
+      await new Promise((r) => setTimeout(r, 300));
+      const rect = el ? el.getBoundingClientRect() : null;
+      const gameRect = document.getElementById('game').getBoundingClientRect();
+      const midY = gameRect.top + gameRect.height * 0.5;
+      const centerHalf = gameRect.height * (100 / 720);
+      const avoidsCenter = !!(rect && (rect.top > midY + centerHalf || rect.bottom < midY - centerHalf));
+      const aboveHud = !!(rect && rect.bottom <= gameRect.bottom - gameRect.height * (68 / 720));
+
+      UI.hideCallout();
+      p.collect(new Pickup('bolter', p.x, p.y), g);
+      const refillNoCallout = !!(el && !el.classList.contains('show'));
+
+      PAD.mode = 'pad';
+      p.owned.bolter = false;
+      p.collect(new Pickup('bolter', p.x, p.y), g);
+      const padKeys = el ? [].map.call(el.querySelectorAll('.callout-key'), (k) => k.textContent) : [];
+      PAD.mode = prevPadMode;
+
+      UI.showCallout({ tone: 'bolter', kicker: 'TEST', title: 'TEST', parts: ['PRESS ', { key: 'RMB' }], duration: 60 });
+      await new Promise((r) => setTimeout(r, 150));
+      const autoDismissed = !!(el && !el.classList.contains('show'));
+
+      p.owned.bolter = false;
+      p.collect(new Pickup('bolter', p.x, p.y), g);
+      g.startLevel(0);
+      const clearedOnRestart = !!(el && !el.classList.contains('show'));
+
+      return {
+        owned: p.owned.bolter,
+        kbShown,
+        hasImg,
+        kbKeys,
+        padKeys,
+        avoidsCenter,
+        aboveHud,
+        refillNoCallout,
+        autoDismissed,
+        clearedOnRestart,
+      };
+    } finally {
+      PAD.mode = prevPadMode;
+      UI.hideCallout();
+    }
+  }
+
   /** Kills in reach stain the armour through four stages; flak scrubs it. */
   function bloodTest() {
     const g = solo(0);
@@ -2944,6 +3009,19 @@
     for (let i = 3; i < crestData.length; i += 4) if (crestData[i] > 0) crestPx++;
     check('ui.crest.hudDraw', crestPx > 100, crestPx);
 
+    const hasUiBolter = !!(typeof window.UI_ASSETS === 'object' && window.UI_ASSETS && window.UI_ASSETS.bolter);
+    const uiBolterMeta = (typeof window.UI_META === 'object' && window.UI_META) ? window.UI_META.bolter : null;
+    const uiBolterEntry = g.renderer.uiAssets && g.renderer.uiAssets.bolter;
+    check('ui.bolter.asset', hasUiBolter);
+    check('ui.bolter.meta', !!(uiBolterMeta && uiBolterMeta.width > 0 && uiBolterMeta.height > 0));
+    check('ui.bolter.ready', !!(uiBolterEntry && uiBolterEntry.ready));
+    if (uiBolterMeta && uiBolterEntry && uiBolterEntry.ready) {
+      check('ui.bolter.natSize',
+        uiBolterEntry.img.naturalWidth === uiBolterMeta.width &&
+        uiBolterEntry.img.naturalHeight === uiBolterMeta.height,
+        uiBolterEntry.img.naturalWidth + 'x' + uiBolterEntry.img.naturalHeight);
+    }
+
     return { keys, dims, marineDraws, marineMinPx, xenoDraws, corpseDraws, marineDeadDraws, crestPx };
   }
 
@@ -3493,6 +3571,14 @@
           pickupSpin.aboveHud && pickupSpin.autoDismissed && pickupSpin.reShown &&
           pickupSpin.clearedOnRestart);
         log.push({ pickupSpin });
+
+        const pickupBolter = await pickupBolterTest();
+        check('pickupBolter', pickupBolter.kbShown && pickupBolter.hasImg &&
+          pickupBolter.kbKeys.join(',') === 'RMB,1/2/3' &&
+          pickupBolter.padKeys.join(',') === 'LT / LB,B / D-PAD' &&
+          pickupBolter.avoidsCenter && pickupBolter.aboveHud &&
+          pickupBolter.refillNoCallout && pickupBolter.autoDismissed && pickupBolter.clearedOnRestart);
+        log.push({ pickupBolter });
 
         const blood = bloodTest();
         check('blood', blood.farPoints === 0 && blood.stageCount === 3 && blood.drenched &&

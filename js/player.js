@@ -977,7 +977,22 @@ class Player {
           this.mag = PLAYER.magSize;
           this.reserve = 24;
           this.setWeapon('bolter');
-          g.toast('BOLTGUN ACQUIRED  ·  RMB SHOVE  ·  1/2/3 SWAP');
+          if (typeof g.callout === 'function') {
+            const isPad = typeof PAD !== 'undefined' && PAD.mode === 'pad';
+            const img = (typeof window !== 'undefined' && window.UI_ASSETS && window.UI_ASSETS.bolter) || '';
+            g.callout({
+              tone: 'bolter',
+              image: img,
+              kicker: 'ARMOURY REQUISITION',
+              title: 'BOLTGUN ACQUIRED',
+              parts: isPad
+                ? ['EXPLOSIVE ROUNDS ·', { key: 'LT / LB' }, 'SHOVE ·', { key: 'B / D-PAD' }, 'SWAP']
+                : ['EXPLOSIVE ROUNDS ·', { key: 'RMB' }, 'SHOVE ·', { key: '1/2/3' }, 'SWAP'],
+              duration: 4600,
+            });
+          } else {
+            g.toast('BOLTGUN ACQUIRED  ·  RMB SHOVE  ·  1/2/3 SWAP');
+          }
         } else {
           this.reserve += 12;
           g.toast('+12 BOLT ROUNDS');
